@@ -178,6 +178,15 @@ done
 
 # Run in background — nothing below depends on hotspot being ready
 (
+  # ── Serialize with the USB hot-plug script ──
+  # physicar-wifi-hotspot-migrate.sh (udev) rewrites the same keyfile and
+  # (de)activates the same connection, so both take one lock. The marker tells
+  # it this boot's setup is over; until then it waits and leaves the hotspot
+  # to this block, which finds a plugged USB WiFi on its own.
+  sudo touch /run/physicar/hotspot-migrate.lock
+  exec 9</run/physicar/hotspot-migrate.lock && flock -w 120 9
+  trap 'sudo touch /run/physicar/hotspot-boot-done' EXIT
+
   # ── Purge ghost netplan passthrough files (physicar-hotspot only) ──
   _ghost_files=$(find /etc/netplan -maxdepth 1 -name '90-NM-*-physicar-*.yaml' 2>/dev/null)
   if [ -n "$_ghost_files" ]; then
@@ -251,6 +260,26 @@ done
   : "${_country:=00}"
   echo "[physicar] Estimated country: $_country"
 
+  # ── 3c. Regulatory domain for a USB WiFi ──
+  # A USB radio obeys the kernel's regulatory domain, and with no country
+  # ("00") the kernel allows no AP on 5 GHz except where a neighbour's beacon
+  # was just heard. Nothing else sets a country on this image (the kernel
+  # argument Raspberry Pi Imager writes lands in a cmdline.txt the A/B boot
+  # layout never reads), so hand over the estimate. Set as a user hint it also
+  # stays when the onboard WiFi drops its link, unlike a country learned from
+  # the AP it was on. The onboard radio follows its firmware and needs none.
+  _global_reg() { iw reg get 2>/dev/null | awk '/^country/{print substr($2,1,2); exit}'; }
+  if [ "$_AP_INDEPENDENT" = "1" ] && [ "$_country" != "00" ]; then
+    sudo iw reg set "$_country" 2>/dev/null || true
+    # Usually instant, but seconds right after the survey scan above
+    for _try in $(seq 50); do
+      # 98 = intersected with the country of the AP the onboard WiFi is on
+      case "$(_global_reg)" in "$_country"|98) break ;; esac
+      sleep 0.2
+    done
+    echo "[physicar] Regulatory domain: $(_global_reg)"
+  fi
+
   # ── 4. Channel selection ──
   _ap_band_kf=""
   _ap_channel_kf=""
@@ -275,8 +304,9 @@ done
     _supported_24g=""
     while IFS= read -r _line; do
       # Parse lines like: "* 5180.0 MHz [36] (23.0 dBm)"
-      # Skip disabled or radar lines
-      echo "$_line" | grep -qE 'disabled|radar' && continue
+      # Skip disabled, radar and no-IR lines (no IR = the kernel refuses an AP
+      # there; NetworkManager would only time out)
+      echo "$_line" | grep -qE 'disabled|radar|no IR' && continue
       _freq=$(echo "$_line" | grep -oP '\d{4,5}(?=\.0 MHz)')
       [ -z "$_freq" ] && continue
       case "$_freq" in
@@ -467,12 +497,51 @@ HOTSPOT_KF
   fi
 
   # ── 7. Start hotspot ──
-  if ! sudo nmcli connection show --active 2>/dev/null | grep -q physicar-hotspot; then
+  _hotspot_on() {  # is the hotspot active on interface $1?
+    sudo nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null \
+      | grep -qx "physicar-hotspot:$1"
+  }
+  # NetworkManager refuses an activation on an interface it still lists as
+  # unavailable — a USB radio it saw a moment ago, a freshly made ap0. Usually
+  # 2-4 s; 17 s when its first try to reach wpa_supplicant times out.
+  _nm_wait_ready() {
+    local _i _st
+    for _i in $(seq 30); do
+      _st=$(nmcli -t -f GENERAL.STATE device show "$1" 2>/dev/null \
+        | sed -n 's/^GENERAL\.STATE:\([0-9]*\).*/\1/p')
+      [ "${_st:-0}" -ge 30 ] && return 0
+      sleep 1
+    done
+    return 1
+  }
+
+  if ! _hotspot_on "$_AP_IFACE"; then
+    _nm_wait_ready "$_AP_IFACE"
     sudo nmcli connection up physicar-hotspot &>/dev/null && \
       echo "[physicar] Hotspot: $REAL_HOSTNAME (${_AP_IFACE}, ${_AP_IP})" || \
       echo "[physicar] WARNING: Hotspot failed to start" >&2
   else
     echo "[physicar] Hotspot already running: $REAL_HOSTNAME"
+  fi
+
+  # USB WiFi could not start the AP → fall back to the onboard radio, as the
+  # hot-plug script does, rather than leave the robot without its SSID. The
+  # USB radio gets another try when it is re-plugged and at the next boot.
+  if [ "$_AP_INDEPENDENT" = "1" ] && ! _hotspot_on "$_AP_IFACE"; then
+    echo "[physicar] WARNING: Hotspot failed on ${_AP_IFACE} — falling back to ap0" >&2
+    if ! iw dev ap0 info &>/dev/null; then
+      sudo iw dev wlan0 interface add ap0 type __ap 2>/dev/null || true
+    fi
+    # No band/channel: ap0 shares the onboard radio and follows the STA channel
+    sudo sed -i -e 's/^interface-name=.*/interface-name=ap0/' \
+      -e '/^band=/d' -e '/^channel=/d' "$_HOTSPOT_FILE"
+    sudo nmcli connection load "$_HOTSPOT_FILE" &>/dev/null
+    _AP_IFACE="ap0"
+    _ap_channel_kf=""
+    _nm_wait_ready ap0
+    sudo nmcli connection up physicar-hotspot &>/dev/null && \
+      echo "[physicar] Hotspot: $REAL_HOSTNAME (${_AP_IFACE}, ${_AP_IP})" || \
+      echo "[physicar] WARNING: Hotspot failed to start on ap0 too" >&2
   fi
 
   # Channel verify. On the shared-phy ap0 the firmware puts the AP on whatever

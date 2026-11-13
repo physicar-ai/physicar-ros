@@ -22,13 +22,18 @@ for _sib in "$PARENT"/*/bInterfaceClass; do
 done
 
 # Trigger hotspot migration after driver has time to create the wlx* interface.
+# That takes 2 s on an idle system, but 9 s were seen while the onboard radio
+# was busy starting its AP (the adapter had re-enumerated and the hotspot was
+# moving to ap0) — giving up after 6 s left the hotspot there for good.
 # Uses systemd-run to escape udev's process-kill timeout.
 # The migrate script has its own flock, so rapid plug/unplug is safe.
 /bin/systemd-run --no-block /bin/sh -c '
-  for i in 1 2 3 4 5 6; do
+  i=0
+  while [ "$i" -lt 30 ]; do
     sleep 1
     for n in /sys/class/net/wlx*; do
       [ -d "$n/wireless" ] && exec /opt/physicar/src/physicar-ros/deploy/real/usr/local/bin/physicar-wifi-hotspot-migrate.sh
     done
+    i=$((i + 1))
   done
 '
