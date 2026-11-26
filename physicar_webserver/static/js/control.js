@@ -235,7 +235,9 @@ const CTRL = {
   },
 
   // ─── Command Sending ──────────────────────────────────────
-  _lastSent: { speed: null, steer: null, pan: null, tilt: null },
+  // pan/tilt start at the stick's rest position: nothing goes to the camera until the LOOK stick
+  // moves (null made every page load send 0/0 and pull the camera off an aim set elsewhere)
+  _lastSent: { speed: null, steer: null, pan: 0, tilt: 0 },
 
   _sendCommands() {
     // Only send if Control page is active

@@ -2,9 +2,8 @@
 Description=PhysiCar startup script
 After=network-online.target
 Wants=network-online.target
-# The user's own commands, run once at boot (panel → System tab: Edit · log · Restart).
-# install-real.sh creates the script empty; an empty script exits 0 and the unit
-# simply ends (no failure, no restart).
+# The user's own commands, run once per boot when the robot is ready (panel → System tab:
+# Edit · Log). install-real.sh creates the script empty; an empty script is not run.
 ConditionPathExists=/opt/physicar/userdata/startup.sh
 
 [Service]
@@ -14,11 +13,13 @@ Group=physicar
 # run FROM the workspace root so relative paths resolve there
 WorkingDirectory=/home/physicar/physicar_ws
 Environment=PORT=5000 PYTHONUNBUFFERED=1 PYTHONPYCACHEPREFIX=/opt/physicar/pycache
-# the shell writes startup.log itself (truncate on start), as the physicar user —
+# Waits for the robot's web API first: this unit starts together with the robot software,
+# well before the API answers, and a command that talks to the robot would fail.
+# The shell writes startup.log itself (truncate on start), as the physicar user —
 # the file stays the user's (systemd's own redirect would be root's)
-ExecStart=/bin/bash -ic 'exec bash /opt/physicar/userdata/startup.sh > /opt/physicar/userdata/startup.log 2>&1'
-Restart=on-failure
-RestartSec=2
+ExecStart=/bin/bash -ic '[ -s /opt/physicar/userdata/startup.sh ] || exit 0; until curl -sf -m 2 -o /dev/null http://127.0.0.1:8000/health; do sleep 1; done; exec bash /opt/physicar/userdata/startup.sh > /opt/physicar/userdata/startup.log 2>&1'
+# No Restart=: these are the user's commands (they may drive the car). Running them
+# again is the user's call: sudo systemctl restart physicar-startup, or a reboot.
 KillMode=control-group
 
 [Install]

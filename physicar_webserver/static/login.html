@@ -61,12 +61,13 @@
     } catch (e) {}
     if (!token) { showErr('Cannot reach server'); return; }
     document.cookie = 'physicar_auth=' + pw + '.' + token + '; path=/; max-age=86400; samesite=lax';
-    // Verify the cookie was actually accepted before redirecting — nginx
-    // returns 200 on /info iff auth passed.  This way we can show
-    // "Wrong password" inline instead of looping back through /login.
+    // Ask nginx whether it accepts the cookie, so "Wrong password" can be
+    // shown inline. /auth/check is answered by nginx alone (204 accepted,
+    // 401 rejected; an older config redirects to /login), so the answer
+    // does not depend on the web server being up.
     try {
-      var v = await fetch('/info', { cache: 'no-store', redirect: 'manual' });
-      if (v.type === 'opaqueredirect' || v.status === 401 || v.status === 403 || (!v.ok && v.status !== 0)) {
+      var v = await fetch('/auth/check', { cache: 'no-store', redirect: 'manual' });
+      if (v.type === 'opaqueredirect' || v.status === 401 || v.status === 403) {
         // Clear the bad cookie so reloads don't keep failing the same way.
         document.cookie = 'physicar_auth=; path=/; max-age=0';
         showErr('Wrong password');

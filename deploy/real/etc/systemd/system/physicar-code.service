@@ -10,12 +10,19 @@ Group=physicar
 Environment=HOME=/home/physicar
 # python started by extensions (outside a shell) must not drop __pycache__ into ~/physicar_ws
 Environment=PYTHONPYCACHEPREFIX=/opt/physicar/pycache
+# VS Code turns "chat.disableAIFeatures" back off from every browser while its built-in
+# chat extension is loaded, and the stock Chat reappears next to PHYSICAR AI: leave it out
+Environment=VSCODE_SKIP_BUILTIN_EXTENSIONS=GitHub.copilot-chat
+# --link-protection-trusted-domains: links to physicar.ai (sign-in, account pages) open
+# without VS Code's "Do you want code-server to open the external website?" question
 ExecStart=/usr/local/bin/code-server \
     --bind-addr 127.0.0.1:8080 \
     --auth none \
     --disable-telemetry \
     --disable-update-check \
     --proxy-domain preview.physicar.ai \
+    --link-protection-trusted-domains https://physicar.ai \
+    --link-protection-trusted-domains https://*.physicar.ai \
     /home/physicar/physicar_ws
 # always (not on-failure): a clean exit (observed once right as SD imaging
 # finished — cause unknown, exit 0) left the kiosk with a 502 until manual

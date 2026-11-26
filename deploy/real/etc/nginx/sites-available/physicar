@@ -136,6 +136,28 @@ map "$auth_ip_exempt$auth_by_cookie$auth_by_query$auth_by_header" $auth_ok {
     default  0;
 }
 
+# ── Certificate gate (real.physicar.ai) ──
+# An offline robot has no trustworthy clock, so the visiting browser judges
+# the certificate: /internet compares its dates (/auth/cert) with the
+# browser's date and sets physicar_cert=<certificate id>, a cookie that lasts
+# as long as the certificate. physicar_cert_skip=<BOOT_TOKEN> is "continue
+# without internet", good until the next reboot. The includes are wildcards
+# so that nginx still loads before physicar.sh has written the files.
+map $cookie_physicar_cert $cert_by_cookie {
+    include /etc/nginx/conf.d/physicar_cert.ma[p];
+    default 0;
+}
+
+map $cookie_physicar_cert_skip $cert_by_skip {
+    include /etc/nginx/conf.d/physicar_boot.ma[p];
+    default 0;
+}
+
+map "$cert_by_cookie$cert_by_skip" $cert_ok {
+    ~1       1;
+    default  0;
+}
+
 # ─────────────────────────────────────────────────────────────────────────
 # Default server block — self-signed cert.
 # Catches physicar.local, hostname.local, raw IP, anything not matching
@@ -185,6 +207,14 @@ server {
     if ($http_accept !~* "text/html") {
         set $force_https "${force_https}A";
     }
+    # real.physicar.ai over plain HTTP: its entry (/) and the certificate gate
+    # page (/internet) are answered over HTTP. A browser comes here when it
+    # could not use the certificate (or never tried HTTPS); redirecting it to
+    # HTTPS would only lead it into its own certificate warning.
+    set $cert_http_path "$host$uri";
+    if ($cert_http_path ~ "^real\.physicar\.ai/(internet)?$") {
+        set $force_https "${force_https}G";
+    }
     if ($force_https = "H") {
         return 301 https://$host$request_uri;
     }
@@ -226,6 +256,44 @@ server {
         try_files /boot_token =404;
     }
 
+    # Password check for the login page. nginx answers on its own, so the
+    # result does not depend on the web server being up.
+    location = /auth/check {
+        add_header Cache-Control "no-store" always;
+        if ($auth_ok = 0) { return 401; }
+        return 204;
+    }
+
+    # Certificate gate page and the certificate details it reads (the same
+    # pair as in the real.physicar.ai block; here for plain HTTP).
+    location = /internet {
+        add_header Cache-Control "no-store";
+        alias /opt/physicar/src/physicar-ros/physicar_webserver/static/internet.html;
+        default_type text/html;
+    }
+
+    location = /auth/cert {
+        add_header Cache-Control "no-store" always;
+        default_type application/json;
+        root /etc/nginx/html;
+        try_files /cert_info =404;
+    }
+
+    # One workbench tab per browser (same as sim): the script that
+    # `location = /` adds to the workbench page, and the page a tab is sent
+    # to when another tab takes the workspace over.
+    location = /__one-tab.js {
+        add_header Cache-Control "no-store";
+        alias /opt/physicar/src/physicar-ros/physicar_webserver/static/js/one-tab.js;
+        default_type text/javascript;
+    }
+
+    location = /__moved {
+        add_header Cache-Control "no-store";
+        alias /opt/physicar/src/physicar-ros/physicar_webserver/static/moved.html;
+        default_type text/html;
+    }
+
     location = /health {
         proxy_pass http://fastapi_backend;
         proxy_http_version 1.1;
@@ -246,6 +314,13 @@ server {
             return 302 /login?next=$uri;
         }
 
+        # real.physicar.ai over plain HTTP (see the note above the HTTPS
+        # redirect): to the certificate gate page, still over HTTP.
+        set $cert_http_root "$scheme://$host";
+        if ($cert_http_root = "http://real.physicar.ai") {
+            return 302 /internet?next=$request_uri;
+        }
+
         # Auto-redirect hotspot clients to real.physicar.ai when the
         # fetcher has a valid LE cert installed (flag file present).
         # Otherwise serve self-signed in place (browser warning, but no
@@ -263,6 +338,12 @@ server {
         if ($args = "") {
             rewrite ^ /?folder=/home/physicar/physicar_ws break;
         }
+
+        # One workbench tab per browser: add the tab script to the page.
+        # sub_filter only sees an uncompressed body.
+        proxy_set_header Accept-Encoding "";
+        sub_filter '<head>' '<head><script src="/__one-tab.js"></script>';
+        sub_filter_once on;
 
         proxy_pass http://code_web;
         proxy_http_version 1.1;
@@ -587,6 +668,44 @@ server {
         try_files /boot_token =404;
     }
 
+    # Password check for the login page. nginx answers on its own, so the
+    # result does not depend on the web server being up.
+    location = /auth/check {
+        add_header Cache-Control "no-store" always;
+        if ($auth_ok = 0) { return 401; }
+        return 204;
+    }
+
+    # Certificate gate page (maps near the top) and the certificate details
+    # it reads. nginx answers both on its own.
+    location = /internet {
+        add_header Cache-Control "no-store";
+        alias /opt/physicar/src/physicar-ros/physicar_webserver/static/internet.html;
+        default_type text/html;
+    }
+
+    location = /auth/cert {
+        add_header Cache-Control "no-store" always;
+        default_type application/json;
+        root /etc/nginx/html;
+        try_files /cert_info =404;
+    }
+
+    # One workbench tab per browser (same as sim): the script that
+    # `location = /` adds to the workbench page, and the page a tab is sent
+    # to when another tab takes the workspace over.
+    location = /__one-tab.js {
+        add_header Cache-Control "no-store";
+        alias /opt/physicar/src/physicar-ros/physicar_webserver/static/js/one-tab.js;
+        default_type text/javascript;
+    }
+
+    location = /__moved {
+        add_header Cache-Control "no-store";
+        alias /opt/physicar/src/physicar-ros/physicar_webserver/static/moved.html;
+        default_type text/html;
+    }
+
     location = /health {
         proxy_pass http://fastapi_backend;
         proxy_http_version 1.1;
@@ -607,12 +726,28 @@ server {
             return 302 /login?next=$uri;
         }
 
+        # Certificate gate (maps near the top): real.physicar.ai only, and
+        # only once physicar.sh has published the certificate details.
+        set $cert_gate "";
+        if ($host = "real.physicar.ai") { set $cert_gate "H"; }
+        if (-f /etc/nginx/html/cert_info) { set $cert_gate "${cert_gate}F"; }
+        if ($cert_ok = 0) { set $cert_gate "${cert_gate}N"; }
+        if ($cert_gate = "HFN") {
+            return 302 /internet?next=$request_uri;
+        }
+
         # Default-folder open for a bare / (same as sim root-code.conf): the internal rewrite
         # suppresses code-server's server-side 302, and physicar.sh's workbench.js
         # "pc-default-folder" patch supplies the client-side default.
         if ($args = "") {
             rewrite ^ /?folder=/home/physicar/physicar_ws break;
         }
+
+        # One workbench tab per browser: add the tab script to the page.
+        # sub_filter only sees an uncompressed body.
+        proxy_set_header Accept-Encoding "";
+        sub_filter '<head>' '<head><script src="/__one-tab.js"></script>';
+        sub_filter_once on;
 
         proxy_pass http://code_web;
         proxy_http_version 1.1;

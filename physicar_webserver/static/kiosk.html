@@ -284,9 +284,9 @@
                         <div class="calibration-item">
                             <div class="calibration-label">Speed Gain</div>
                             <div class="calibration-control">
-                                <button class="cal-btn" onclick="adjustSpeedGain(0.1)">+</button>
-                                <span class="cal-value" id="cal-speed-gain">1.0x</span>
-                                <button class="cal-btn" onclick="adjustSpeedGain(-0.1)">−</button>
+                                <button class="cal-btn" onclick="adjustSpeedGain(0.02)">+</button>
+                                <span class="cal-value" id="cal-speed-gain">1.00x</span>
+                                <button class="cal-btn" onclick="adjustSpeedGain(-0.02)">−</button>
                             </div>
                         </div>
                         <div class="calibration-item">
@@ -469,15 +469,6 @@
             <div class="connect-spinner-sub" id="connect-spinner-sub"></div>
         </div>
     </div>
-
-    <!--
-      Cert Gate (no UI of its own)
-      ────────────────────────────
-      On kiosk load, JS checks /network/cert-status. If invalid AND wlan0 is
-      not associated, the WiFi popup is opened directly (via openWifiPopup()).
-      The host cert-fetcher pulls a real cert within seconds of the robot
-      getting online, so no extra page is needed.
-    -->
 
     <script src="/static/vendor/qrcode.min.js"></script>
     <script src="/static/js/core.js"></script>

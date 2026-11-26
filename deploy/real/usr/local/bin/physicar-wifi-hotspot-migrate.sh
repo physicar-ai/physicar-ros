@@ -1,7 +1,8 @@
 #!/bin/sh
 # Migrate physicar-hotspot to USB WiFi if available, or back to ap0 if not.
 # Called by udev (autobind on plug, remove on unplug), also for an adapter
-# that is already plugged at boot.
+# that is already plugged at boot, and with "restore" by the hotspot keeper in
+# physicar.sh when a hotspot that was up is found down.
 # Safe to call multiple times — does nothing while the hotspot is up on the
 # right interface.
 #
@@ -91,6 +92,24 @@ _current_iface=$(grep -m1 '^interface-name=' "$HOTSPOT_FILE" 2>/dev/null | cut -
 # NetworkManager dropped the hotspot when it went.
 if [ "$_current_iface" = "$_new_iface" ]; then
   _hotspot_on "$_new_iface" && exit 0
+  # "restore": NetworkManager dropped the hotspot or was restarted and the radio
+  # is the same one — bring it back with the settings it had (no new scan).
+  if [ "$1" = "restore" ]; then
+    # NetworkManager is away (restarting): 75 = could not try, ask again
+    [ "$(nmcli -t -f RUNNING general 2>/dev/null)" = "running" ] || exit 75
+    _nm_wait_ready "$_new_iface"
+    if nmcli connection up physicar-hotspot 2>/dev/null; then
+      log "Hotspot was down on $_new_iface — restored"
+      iw dev "$_new_iface" set power_save off 2>/dev/null || true
+      exit 0
+    fi
+    # ap0 shares its radio with wlan0: a start that fails there is a clash with
+    # wlan0's link and takes that link down with it — no second way is tried
+    if [ "$_new_iface" = "ap0" ]; then
+      log "Hotspot could not be restored on ap0"
+      exit 1
+    fi
+  fi
   log "Hotspot is down on $_new_iface — restarting it"
 else
   log "Migrating hotspot: $_current_iface → $_new_iface"

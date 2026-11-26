@@ -1123,7 +1123,7 @@
             // Reverse Direction
             document.getElementById('cal-reverse').checked = calibrationData.reverse_direction;
             // Speed Gain
-            document.getElementById('cal-speed-gain').textContent = `${(calibrationData.speed_gain || 1.0).toFixed(1)}x`;
+            document.getElementById('cal-speed-gain').textContent = `${(calibrationData.speed_gain || 1.0).toFixed(2)}x`;
         }
         
         async function adjustCenter(channel, delta) {
@@ -1171,7 +1171,7 @@
         }
 
         async function adjustSpeedGain(delta) {
-            const newValue = Math.round(Math.max(0.1, Math.min(5.0, (calibrationData.speed_gain || 1.0) + delta)) * 10) / 10;
+            const newValue = Math.round(Math.max(0.1, Math.min(5.0, (calibrationData.speed_gain || 1.0) + delta)) * 100) / 100;
             try {
                 const res = await fetch('/kiosk/calibration/speed_gain', {
                     method: 'POST',
@@ -1190,239 +1190,6 @@
             }
         }
 
-        // ─────────────────────────────────────────────────────────────────────
-        // Cert Gate Overlay
-        // ─────────────────────────────────────────────────────────────────────
-        // Forces the operator onto WiFi when /etc/nginx/ssl/le.crt is missing
-        // or expired (i.e. /run/physicar/le-cert-valid is absent on host).
-        //
-        // Lifecycle:
-        //   1. On page load, query /network/cert-status ONCE to decide if we
-        //      need to nag.  If valid → stop polling forever (no overhead).
-        //   2. If invalid → open overlay and start light polling of
-        //      /network/info.  Close as soon as wifi_ssid is non-empty.
-        //      We do NOT wait for the cert install — the host watcher does
-        //      that in the background; the user shouldn't be blocked on it.
-        //   3. Once the overlay closes (skip OR auto), polling stops
-        //      permanently.  A page reload re-evaluates from scratch.
-
-        let _certGateTimer = null;
-        let _certGateOpen = false;
-        // Skip closes the overlay until the next page reload.  Stays sticky
-        // even if cert flips valid→invalid mid-session — user explicitly
-        // dismissed it, don't nag again.
-        let _certGateSkipped = false;
-        // Forced debug mode (FORCE_FOR_TESTING / ?cert_gate=force) — disables
-        // the wifi-connected auto-close so the overlay stays put for styling.
-        let _certGateForced = false;
-
-        function certGateInit() {
-            // One-shot cert validity check.  If invalid, opens overlay and
-            // starts wifi polling.  If valid, does nothing further.
-            certGateInitialCheck();
-        }
-
-        function certGateStop() {
-            if (_certGateTimer) {
-                clearInterval(_certGateTimer);
-                _certGateTimer = null;
-            }
-        }
-
-        async function certGateInitialCheck() {
-            // Debug: ?cert_gate=force in URL forces the overlay open regardless
-            // of /network/cert-status (so we can preview/style it without
-            // actually breaking the cert).
-            const forced = new URLSearchParams(location.search).get('cert_gate') === 'force';
-            // Check cert validity AND current wifi association in parallel.
-            // We only open the gate if the cert is bad AND wlan0 isn't
-            // already associated to something — otherwise the overlay
-            // would flash on screen and close itself within a few seconds,
-            // which is jarring.
-            let valid = true;
-            let wifiConnected = false;
-            try {
-                const [certRes, infoRes] = await Promise.all([
-                    fetch('/network/cert-status', { cache: 'no-store' }),
-                    fetch('/network/info', { cache: 'no-store' }),
-                ]);
-                if (certRes.ok) {
-                    const d = await certRes.json();
-                    valid = !!d.valid;
-                }
-                if (infoRes.ok) {
-                    const d = await infoRes.json();
-                    wifiConnected = !!(d && d.wifi_ssid);
-                }
-            } catch {
-                // Backend hiccup → assume OK rather than flashing the gate.
-                return;
-            }
-            if (forced) {
-                // Forced mode: skip the wifi-already-connected short-circuit
-                // so we can actually see/debug the gate.  Also disable
-                // auto-close so it stays open even after wifi connects.
-                valid = false;
-                wifiConnected = false;
-                _certGateForced = true;
-            }
-            if (valid || wifiConnected) {
-                // Either cert is good, or wifi is already up (host watcher
-                // will refresh the cert in the background) — nothing to do.
-                return;
-            }
-            certGateOpen();
-        }
-
-        async function certGateWifiCheck() {
-            // Light polling target while overlay is open: just check whether
-            // wlan0 is associated.  /network/info is cheap (no nsenter+openssl).
-            if (_certGateForced) return;  // debug mode: never auto-close
-            try {
-                const r = await fetch('/network/info', { cache: 'no-store' });
-                if (!r.ok) return;
-                const d = await r.json();
-                if (d && d.wifi_ssid) {
-                    certGateClose(true);
-                }
-            } catch {
-                // Transient error → next tick will retry.
-            }
-        }
-
-        function certGateOpen() {
-            // No intermediate "Internet Required" page: the cert is bad and
-            // wlan0 isn't connected, so the user needs to pick a WiFi.  Jump
-            // straight to the wifi popup.  certGateWifiCheck() polls
-            // /network/info and closes things up once SSID is set.
-            _certGateOpen = true;
-            openWifiPopup();
-            certGateStop();
-            if (!_certGateForced) {
-                _certGateTimer = setInterval(certGateWifiCheck, 3000);
-            }
-        }
-
-        function certGateClose(autoFromConnect) {
-            _certGateOpen = false;
-            certGateStop();
-            // If wifi popup is still open, dismiss it now that wlan0 is
-            // associated. (User may have already navigated away — closeWifiPopup
-            // is a no-op in that case.)
-            if (autoFromConnect) {
-                closeWifiPopup();
-                showToast('WiFi connected', 'success');
-            }
-        }
-
-        function certGateSkip() {
-            // In-memory only: the gate stays closed for this page session;
-            // a page reload brings it back if cert is still bad.
-            _certGateSkipped = true;
-            certGateClose(false);
-        }
-
-        async function certGateScan() {
-            const list = document.getElementById('cert-gate-list');
-            if (!list) return;
-            list.innerHTML = '<div class="wifi-popup-scanning">Scanning…</div>';
-            try {
-                // Reuse network info (for connectedSsid) + scan endpoint.
-                const netRes = await fetch('/network/info');
-                const netData = netRes.ok ? await netRes.json() : {};
-                const curSsid = netData.wifi_ssid || '';
-
-                const res = await fetch('/network/wifi/scan');
-                let networks = res.ok ? await res.json() : [];
-                // Retry once on empty (nmcli rescan flakes intermittently).
-                if (!networks.length) {
-                    await new Promise(r => setTimeout(r, 1500));
-                    try {
-                        const res2 = await fetch('/network/wifi/scan');
-                        if (res2.ok) networks = await res2.json();
-                    } catch {}
-                }
-                if (networks.length) {
-                    _lastWifiNetworks = networks;
-                } else if (_lastWifiNetworks.length) {
-                    networks = _lastWifiNetworks;
-                }
-
-                // Saved connections (for activate-without-password + forget btn)
-                let saved = [];
-                try {
-                    const sres = await fetch('/network/wifi/saved');
-                    if (sres.ok) saved = await sres.json();
-                } catch {}
-                const savedMap = new Map();
-                saved.forEach(s => { savedMap.set(s.ssid, s); savedMap.set(s.name, s); });
-
-                if (!networks.length) {
-                    list.innerHTML = '<div class="wifi-popup-scanning">No networks found</div>';
-                    return;
-                }
-                // Sort: currently connected first, then by signal strength.
-                networks.sort((a, b) => {
-                    const aCur = a.ssid === curSsid ? 0 : 1;
-                    const bCur = b.ssid === curSsid ? 0 : 1;
-                    if (aCur !== bCur) return aCur - bCur;
-                    return b.signal - a.signal;
-                });
-                list.innerHTML = networks.slice(0, 100).map(n => {
-                    const isConnected = n.ssid === curSsid;
-                    const savedConn = savedMap.get(n.ssid);
-                    const bars = n.signal > -50 ? 4 : n.signal > -60 ? 3 : n.signal > -70 ? 2 : 1;
-                    const signalBars = [1,2,3,4].map(i =>
-                        '<span style="height:' + (i*4) + 'px" class="' + (i <= bars ? '' : 'dim') + '"></span>'
-                    ).join('');
-                    const secIcon = n.security === 'open' ? '' :
-                        n.security === 'enterprise' ? '<span class="security-icon" title="Enterprise">🏢</span>' :
-                        '<span class="security-icon" title="Password required">🔒</span>';
-                    const freqBadge = n.frequency > 5000 ? '<span style="color:#888;font-size:0.8rem;margin-right:8px;">5G</span>' : '';
-                    const safeSsid = n.ssid.replace(/'/g, "\\'");
-                    const forgetBtn = savedConn
-                        ? '<button class="wifi-popup-forget" onclick="event.stopPropagation();forgetWifi(\'' + savedConn.name.replace(/'/g, "\\'") + '\', \'' + safeSsid + '\')" title="Forget saved network" aria-label="Forget"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg></button>'
-                        : '';
-                    // Connected: no click. Saved: activate via stored creds. Other: password modal.
-                    let clickAttr;
-                    if (isConnected) {
-                        clickAttr = '';
-                    } else if (savedConn) {
-                        const safeName = savedConn.name.replace(/'/g, "\\'");
-                        clickAttr = ' onclick="certGatePickSaved(\'' + safeName + '\',\'' + safeSsid + '\')"';
-                    } else {
-                        clickAttr = ' onclick="certGatePick(\'' + safeSsid + '\',\'' + n.security + '\')"';
-                    }
-                    return '<div class="wifi-popup-item' + (isConnected ? ' connected' : '') + (savedConn ? ' saved' : '') + '"' + clickAttr + '>'
-                        + (isConnected ? '<span class="connected-icon">✔</span>' : '')
-                        + '<span class="ssid">' + escapeHtml(n.ssid) + '</span>'
-                        + secIcon + freqBadge
-                        + '<div class="signal-bars">' + signalBars + '</div>'
-                        + forgetBtn
-                        + '</div>';
-                }).join('');
-            } catch (e) {
-                list.innerHTML = '<div class="wifi-popup-scanning" style="color:#ff6666;cursor:pointer" onclick="certGateScan()">Scan failed — tap to retry</div>';
-            }
-        }
-
-        function certGatePick(ssid, security) {
-            // Hand off to the existing connect flow.  selectWifi() opens the
-            // password modal (z-index higher than the gate); when wlan0 is
-            // associated, certGateWifiCheck() picks it up and closes the gate.
-            selectWifi(ssid, security);
-        }
-
-        // Saved network from the cert gate — activate with stored credentials
-        // (no password modal).  Falls back to the password modal on 401.
-        async function certGatePickSaved(name, ssid) {
-            await activateSavedWifi(name, ssid);
-            // Refresh the gate list so the picked one shows as connected.
-            // (certGateWifiCheck will close the gate within ~3s of the SSID
-            // showing up in /network/info.)
-            if (_certGateOpen) certGateScan();
-        }
-
         // Init
         loadApInfo();
         loadNetworkInfo();
@@ -1433,7 +1200,6 @@
         loadSerial();
         startBatteryMonitor();
         renderKeyboard();
-        certGateInit();
 
         // Hide boot splash overlay once UI has had a moment to render.
         // Browser keeps the splash visible across chromium's first-paint gap

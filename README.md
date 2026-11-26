@@ -39,6 +39,7 @@ Configured via the `.env` file (`/opt/physicar/userdata/.env`).
 |----------|---------|-------------|
 | `SIM` | `false` | `false`: run on the real robot, `true`: run with the simulator (simulation environment) |
 | `DEV` | `false` | `false`: auto-update enabled, `true`: auto-update disabled, code can be edited directly |
+| `HOSTNAME_PREFIX` | `physicar` | The kit's name (host name and hotspot SSID) is `<prefix>-<8-hex id>`; the id comes from the board. Letters, digits and hyphens, at most 23 characters — any other value is ignored. Applied at boot. |
 
 ## ROS 2 Interfaces
 
@@ -111,15 +112,15 @@ Command-based playback on the robot speaker (played in the browser viewer in SIM
 ## MyApp
 
 - Your own robot web app. Launch an app on port **5000** and it becomes accessible at `/myapp/`.
-- While a Racing course runs, it takes over port 5000 for its live view (the startup script's process is stopped first) and the course starts it again when it ends.
+- While a Racing course runs, it takes port 5000 for its live view: whatever listens there is ended, and nothing brings it back when the course ends. The startup script is not touched.
 - Path rules
     - nginx strips `/myapp` from `/myapp/` requests and forwards them to the app (5000). So the app only needs to be written relative to its own root (`/`).
     - Write HTML links, static resources, redirects, and `fetch` as **relative paths**. Absolute paths (`/...`) point outside `/myapp/` and will break.
-- Auto-start: the **startup script** `/opt/physicar/userdata/startup.sh` runs at boot **from `~/physicar_ws`** (sim: supervisord program `startup`; real robot: `physicar-startup.service`). It is created empty — put the command that launches the app in it:
+- Auto-start: the **startup script** `/opt/physicar/userdata/startup.sh` runs **once per boot, when the robot's web API is up**, **from `~/physicar_ws`** (sim: supervisord program `startup`; real robot: `physicar-startup.service`). It is created empty — put the command in it exactly as you type it in the terminal:
     ```
-    exec python3 ~/physicar_ws/myapp/app.py
+    python3 ~/physicar_ws/myapp/app.py
     ```
-    Its output goes to `/opt/physicar/userdata/startup.log` (truncated on every start). The PhysiCar panel's System tab opens the script (Edit) and its log (Log).
+    Its output goes to `/opt/physicar/userdata/startup.log` (truncated on every start). When it ends it is not run again, whatever the exit code; to run it again: `sudo systemctl restart physicar-startup` (sim: `supervisorctl -s unix:///tmp/supervisor.sock restart startup`) or reboot. The PhysiCar panel's System tab opens the script (Edit) and its log (Log).
 
 ## Racing
 

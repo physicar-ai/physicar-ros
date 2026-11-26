@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PhysiCar</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: #1e1e1e; color: #ccc; }
+  .wrap { width: 100%; max-width: 420px; padding: 24px 20px 56px; box-sizing: border-box; text-align: center; }
+  .logo { width: 72px; height: auto; opacity: 0.95; }
+  h1 { font-size: 1.1em; margin: 0.9em 0 0.6em; color: #fff; font-weight: 600; }
+  .lead { font-size: 0.92em; line-height: 1.5; margin: 0 0 1.2em; }
+  .card { text-align: left; border: 1px solid #3a3a3a; border-radius: 6px; background: #252526; margin-top: 14px; font-size: 0.92em; overflow: hidden; }
+  .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 12px; }
+  .row + .row, .list { border-top: 1px solid #333; }
+  .head { color: #fff; }
+  .ok { color: #89d185; } .bad { color: #f48771; } .busy { color: #cca700; }
+  .net { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 9px 12px; border: none; border-top: 1px solid #2d2d2d; border-radius: 0; background: none; color: #ccc; font-size: 1em; text-align: left; cursor: pointer; }
+  .net:first-child { border-top: none; }
+  .net:hover, .net.sel { background: #2d2d2d; }
+  .net.sel { color: #fff; }
+  .net.cur { color: #89d185; cursor: default; }
+  .net span:last-child, .note { color: #888; }
+  .note { padding: 9px 12px; }
+  /* Opens directly under the network that was picked. */
+  .panel { padding: 4px 12px 12px; background: #2d2d2d; }
+  input { display: block; width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 9px 12px; font-size: 16px; border: 1px solid #555; border-radius: 4px; background: #1e1e1e; color: #fff; outline: none; }
+  input:focus { border-color: #7e57c2; }
+  .pw { position: relative; margin-bottom: 8px; }
+  .pw input { margin-bottom: 0; padding-right: 44px; }
+  .eye { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; padding: 0; border: none; background: none; color: #999; cursor: pointer; }
+  .eye:hover { color: #fff; }
+  .eye svg { width: 20px; height: 20px; }
+  .btn { padding: 8px 18px; font-size: 0.95em; border: none; border-radius: 4px; background: #7e57c2; color: #fff; cursor: pointer; }
+  .btn:hover { background: #6a47ad; }
+  .btn.plain { background: none; color: #999; padding: 8px 10px; }
+  .btn.plain:hover { color: #fff; }
+  .btn[disabled] { opacity: 0.5; cursor: default; }
+  .msg { margin: 8px 0 0; }
+  .why { margin: 4px 0 0; font-size: 0.9em; color: #888; word-break: break-word; }
+  .msg:empty, .why:empty { display: none; }
+  .steps { padding: 6px 0; }
+  .step { display: flex; align-items: center; gap: 12px; padding: 9px 14px; color: #888; }
+  .step.done, .step.now { color: #ddd; }
+  .mark { position: relative; flex: none; width: 16px; height: 16px; box-sizing: border-box; border: 2px solid #555; border-radius: 50%; }
+  .step.done .mark { border-color: #89d185; background: #89d185; }
+  .step.done .mark::after { content: ''; position: absolute; left: 3.5px; top: 0.5px; width: 3px; height: 7px; border: solid #1e1e1e; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .step.now .mark { border-top-color: #b39ddb; animation: turn 0.9s linear infinite; }
+  .wait::before { content: ''; display: inline-block; vertical-align: -2px; margin-right: 8px; width: 12px; height: 12px; box-sizing: border-box; border: 2px solid #665500; border-top-color: #cca700; border-radius: 50%; animation: turn 0.9s linear infinite; }
+  @keyframes turn { to { transform: rotate(360deg); } }
+  .hint { font-size: 0.86em; color: #888; margin: 14px 0 0; }
+  .hint:empty { display: none; }
+  .skip { position: fixed; right: 12px; bottom: 10px; font-size: 0.78em; color: #777; text-decoration: none; }
+  .skip:hover { color: #bbb; text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="wrap" id="screen" style="display:none">
+  <img class="logo" src="/login/logo.png" alt="PhysiCar">
+  <h1 id="title">Connect the robot to the internet</h1>
+  <p class="lead" id="lead"></p>
+  <button class="btn" id="retry" type="button" style="display:none">Try again</button>
+  <div class="card" id="status">
+    <div class="row"><span>Internet</span><span id="st-net">Checking…</span></div>
+    <div class="row"><span>Certificate</span><span id="st-cert"></span></div>
+  </div>
+  <div class="card steps" id="steps" style="display:none">
+    <div class="step done"><span class="mark"></span><span>Internet connected</span></div>
+    <div class="step now" id="s-cert"><span class="mark"></span><span>Getting the security certificate…</span></div>
+    <div class="step" id="s-open"><span class="mark"></span><span>Opening PhysiCar</span></div>
+  </div>
+  <p class="hint" id="slow"></p>
+  <div class="card" id="wifi">
+    <div class="row head"><span>Wi-Fi</span><button class="btn plain" id="rescan" type="button">Rescan</button></div>
+    <div class="list" id="list"><div class="note">Scanning…</div></div>
+    <form class="panel" id="form" style="display:none">
+      <input type="text" id="f-user" placeholder="Username" autocomplete="off" style="display:none">
+      <div class="pw" id="f-pw">
+        <input type="password" id="f-pass" placeholder="Wi-Fi password" autocomplete="off">
+        <button class="eye" type="button" id="f-eye"></button>
+      </div>
+      <div id="f-btns">
+        <button class="btn" type="submit" id="f-go">Connect</button>
+        <button class="btn plain" type="button" id="f-cancel">Cancel</button>
+      </div>
+      <p class="msg" id="msg"></p>
+      <p class="why" id="why"></p>
+    </form>
+  </div>
+  <p class="hint" id="lan">Or plug a LAN cable into the robot.</p>
+  <p class="hint" id="dates"></p>
+</div>
+<a class="skip" id="skip" href="#" style="display:none" title="The editor and terminal work. PhysiCar panels need the certificate.">Continue without internet</a>
+<script>
+(function () {
+  'use strict';
+  // nginx sends a browser here from https://real.physicar.ai/ when it carries
+  // no cookie for the robot's current certificate. The robot cannot tell
+  // whether that certificate has expired while it is offline (no clock
+  // battery), so this page compares it with this device's date:
+  //   valid   -> remember it in a cookie that lasts as long as the
+  //              certificate does, and continue (nothing is shown);
+  //   invalid -> ask for the robot to be put on the internet, where it
+  //              fetches the current certificate by itself.
+  //
+  // The page is also served over plain HTTP: a browser that could not use
+  // the certificate falls back to http://real.physicar.ai/ (or starts
+  // there), and showing this page then spares it a certificate warning.
+  // From there every way out leads to the HTTPS address.
+  var m = location.search.match(/[?&]next=(.*)$/);
+  var next = m ? m[1] : '/';
+  if (next.charAt(0) !== '/' || next.charAt(1) === '/' || next.charAt(1) === '\\') next = '/';
+  var plain = location.protocol === 'http:';
+  var https = plain ? 'https://' + location.host : '';
+
+  // Coming straight back from our own redirect means nginx did not accept
+  // the cookie. Retry a couple of times, then stop instead of looping.
+  var bounced = /^https?:\/\/[^\/]+\/internet(\?|$)/.test(document.referrer || '');
+  var bounces = 0;
+  try {
+    bounces = bounced ? (+sessionStorage.getItem('pc_cert_bounce') || 0) + 1 : 0;
+    sessionStorage.setItem('pc_cert_bounce', String(bounces));
+  } catch (e) { bounces = bounced ? 9 : 0; }
+
+  function $(id) { return document.getElementById(id); }
+  // Rejects with .status (and the server's .detail) on an HTTP error, without .status when nothing answered.
+  function getJson(url, opt) {
+    opt = opt || {};
+    opt.cache = 'no-store';
+    return fetch(url, opt).then(function (r) {
+      if (r.ok) return r.json();
+      return r.json().catch(function () { return null; }).then(function (b) {
+        var e = new Error('HTTP ' + r.status);
+        e.status = r.status;
+        e.detail = b && typeof b.detail === 'string' ? b.detail : '';
+        throw e;
+      });
+    });
+  }
+  function day(ms) { return new Date(ms).toISOString().slice(0, 10); }
+  function text(el, s, cls) { el.textContent = s; el.className = cls || ''; }
+
+  // What the certificate says, judged with this device's clock.
+  function judge(info) {
+    if (!info || !info.id) return 'none';
+    var nb = Date.parse(info.not_before), na = Date.parse(info.not_after), now = Date.now();
+    if (isNaN(nb) || isNaN(na)) return 'none';
+    if (now >= na) return 'expired';
+    if (now < nb) return 'early';
+    return 'ok';
+  }
+  function pass(info) {
+    document.cookie = 'physicar_cert=' + info.id + '; path=/; expires=' +
+      new Date(Date.parse(info.not_after)).toUTCString() + '; samesite=lax';
+    location.replace(https + next);
+  }
+
+  var shown = false, online = false, onlineSince = 0, joined = '', joinedAt = 0, leaving = false;
+  var lastPoke = 0, info = null, state = 'none', ticks = 0, checkNow = false;
+
+  // Two views, switched by one fact only: does the robot have internet?
+  //   no  -> the ways to give it internet (Wi-Fi list, LAN cable);
+  //   yes -> nothing is left to do here: progress until the certificate has
+  //          arrived, however the robot got online.
+  function render() {
+    var lead = $('lead'), cert = $('st-cert');
+    var working = leaving || (online && (state === 'expired' || state === 'none'));
+    $('steps').style.display = working ? '' : 'none';
+    $('status').style.display = $('wifi').style.display = $('lan').style.display = working ? 'none' : '';
+    $('retry').style.display = state === 'ok' && !leaving ? '' : 'none';
+    $('slow').textContent = '';
+    $('dates').textContent = 'This device: ' + day(Date.now()) +
+      (info && info.id ? ' · Certificate: ' + day(Date.parse(info.not_before)) + ' to ' + day(Date.parse(info.not_after)) : '');
+    if (working) {
+      $('title').textContent = 'Almost ready';
+      lead.textContent = 'The robot is on the internet and is getting its security certificate. This takes a few seconds.';
+      $('s-cert').className = leaving ? 'step done' : 'step now';
+      $('s-open').className = leaving ? 'step now' : 'step';
+      var waited = Date.now() - onlineSince;
+      if (!leaving && waited > 60000) $('slow').textContent = 'The robot is online but has not reached the certificate server yet. It keeps trying.';
+      else if (!leaving && waited > 20000) $('slow').textContent = 'Still working…';
+      return;
+    }
+    $('title').textContent = state === 'ok' ? 'Almost there' : 'Connect the robot to the internet';
+    if (state === 'ok') {
+      lead.textContent = 'This browser did not keep the cookie it was given. Allow cookies for this site, then try again.';
+      text(cert, 'Valid', 'ok');
+    } else if (state === 'early') {
+      lead.textContent = 'The date on this device (' + day(Date.now()) + ') is earlier than the start of the robot\'s certificate. Check the date and time on this device.';
+      text(cert, 'Not valid on this date', 'bad');
+    } else if (state === 'expired') {
+      lead.textContent = 'The robot\'s security certificate expired on ' + day(Date.parse(info.not_after)) + '. Put the robot on the internet once and it renews by itself.';
+      text(cert, 'Expired', 'bad');
+    } else {
+      lead.textContent = 'The robot has no security certificate yet. Put the robot on the internet once and it gets one by itself.';
+      text(cert, 'Missing', 'bad');
+    }
+  }
+
+  function show() {
+    if (shown) return;
+    shown = true;
+    $('screen').style.display = '';
+    $('skip').style.display = '';
+    scan();
+  }
+
+  function checkNet() {
+    Promise.all([getJson('/network/internet'), getJson('/network/info').catch(function () { return null; })]).then(function (r) {
+      var n = r[0], was = online;
+      online = !!(n && (n.wifi || n.ethernet));
+      joined = (r[1] && r[1].wifi_ssid) || '';
+      if (online && !was) onlineSince = Date.now();
+      text($('st-net'), online ? 'Connected' : joined ? 'No internet through ' + joined : 'Not connected', online ? 'ok' : joined ? 'busy' : 'bad');
+      // Joined from this page a while ago, and that network still gives no internet.
+      if (!online && joined && joinedAt && Date.now() - joinedAt > 8000) {
+        text($('msg'), 'Connected to ' + joined + ', but the internet cannot be reached through it.', 'msg bad');
+      }
+      render();
+      // The robot fetches the certificate by itself once it is online; nudge it now and then.
+      if (online && (state === 'expired' || state === 'none') && Date.now() - lastPoke > 20000) {
+        lastPoke = Date.now();
+        fetch('/network/cert-refresh', { method: 'POST' }).catch(function () {});
+      }
+    }).catch(function () {});
+  }
+
+  function tick(first) {
+    getJson('/auth/cert').catch(function () { return null; }).then(function (i) {
+      // A failed read keeps what was known: the robot can be out of reach for a moment.
+      if (i || first) info = i;
+      state = judge(info);
+      if (state === 'ok' && (bounces === 0 || (!first && bounces < 3))) {
+        if (!shown) { pass(info); return; }
+        leaving = true;
+        render();
+        setTimeout(function () { pass(info); }, 600);
+        return;
+      }
+      show();
+      render();
+      // /auth/cert is a static file; the internet check costs the robot more, so ask less often.
+      if (ticks % 2 === 0 || checkNow) { checkNow = false; checkNet(); }
+      ticks++;
+      setTimeout(tick, 3000);
+    });
+  }
+
+  // ── Wi-Fi ──
+  var EYE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+  var EYE_OFF = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.94 10.94 0 0 1 12 19c-7 0-11-7-11-7a20.3 20.3 0 0 1 5.06-5.94M9.9 4.24A10.9 10.9 0 0 1 12 4c7 0 11 7 11 7a20.4 20.4 0 0 1-3.17 4.19M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+  var current = '', busy = false, picked = null, pickedRow = null, rows = {};
+
+  function reveal(on) {
+    var eye = $('f-eye');
+    $('f-pass').type = on ? 'text' : 'password';
+    eye.innerHTML = on ? EYE_OFF : EYE;
+    eye.title = on ? 'Hide password' : 'Show password';
+    eye.setAttribute('aria-label', eye.title);
+  }
+
+  function unpick() {
+    if (pickedRow) pickedRow.classList.remove('sel');
+    $('form').style.display = 'none';
+    picked = null; pickedRow = null;
+  }
+
+  // The form lives under the picked row; take it out before the list is rebuilt.
+  function scan() {
+    var list = $('list');
+    unpick();
+    $('wifi').appendChild($('form'));
+    rows = {};
+    list.innerHTML = '<div class="note">Scanning…</div>';
+    getJson('/network/info').then(function (n) { current = (n && n.wifi_ssid) || ''; }).catch(function () {})
+      .then(function () { return getJson('/network/wifi/scan'); })
+      .then(function (nets) {
+        var best = {};
+        (nets || []).forEach(function (n) {
+          if (n.ssid && (!best[n.ssid] || n.signal > best[n.ssid].signal)) best[n.ssid] = n;
+        });
+        var arr = Object.keys(best).map(function (k) { return best[k]; }).sort(function (a, b) {
+          return (b.ssid === current) - (a.ssid === current) || b.signal - a.signal;
+        }).slice(0, 12);
+        list.innerHTML = '';
+        if (!arr.length) { list.innerHTML = '<div class="note">No networks found</div>'; return; }
+        arr.forEach(function (n) {
+          var b = document.createElement('button'), a = document.createElement('span'), c = document.createElement('span');
+          var sig = (n.security === 'open' ? 'open' : '') + (n.signal > -60 ? ' ●●●' : n.signal > -72 ? ' ●●' : ' ●');
+          b.type = 'button';
+          b.className = 'net' + (n.ssid === current ? ' cur' : '');
+          b.setAttribute('data-sig', sig);
+          a.textContent = n.ssid;
+          c.textContent = n.ssid === current ? 'connected' : sig;
+          b.appendChild(a); b.appendChild(c);
+          b.onclick = function () { pick(n, b); };
+          rows[n.ssid] = b;
+          list.appendChild(b);
+        });
+      })
+      .catch(function () { list.innerHTML = '<div class="note">The list is not available yet. Press Rescan in a moment.</div>'; });
+  }
+
+  function pick(n, row) {
+    if (busy || n.ssid === current) return;
+    var again = picked === n;
+    unpick();
+    if (again) return;
+    picked = n; pickedRow = row;
+    row.classList.add('sel');
+    text($('msg'), '', 'msg');
+    text($('why'), '', 'why');
+    $('f-user').style.display = n.security === 'enterprise' ? '' : 'none';
+    $('f-pw').style.display = n.security === 'open' ? 'none' : '';
+    $('f-btns').style.display = n.security === 'open' ? 'none' : '';
+    $('f-user').value = ''; $('f-pass').value = '';
+    reveal(false);
+    row.parentNode.insertBefore($('form'), row.nextSibling);
+    $('form').style.display = '';
+    if (n.security === 'open') { connect(); return; }
+    (n.security === 'enterprise' ? $('f-user') : $('f-pass')).focus();
+  }
+
+  function connect() {
+    if (busy || !picked) return;
+    busy = true;
+    $('f-go').disabled = true;
+    var n = picked, ssid = n.ssid;
+    text($('msg'), 'Connecting to ' + ssid + '…', 'msg busy wait');
+    text($('why'), '', 'why');
+    var body = { ssid: ssid };
+    if (n.security !== 'open') body.password = $('f-pass').value;
+    if (n.security === 'enterprise') body.identity = $('f-user').value;
+    getJson('/network/wifi/connect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      .then(function () {
+        $('f-user').style.display = 'none'; $('f-pw').style.display = 'none'; $('f-btns').style.display = 'none';
+        // Joining a Wi-Fi network is only a means: what counts is whether the robot now has internet.
+        text($('msg'), 'Connected to ' + ssid + '. Checking the internet…', 'msg busy wait');
+        Object.keys(rows).forEach(function (k) {
+          rows[k].classList.toggle('cur', k === ssid);
+          rows[k].lastChild.textContent = k === ssid ? 'connected' : rows[k].getAttribute('data-sig');
+        });
+        current = ssid;
+        joinedAt = Date.now();
+        checkNet();
+      })
+      .catch(function (e) {
+        if (e.status === 401) {
+          text($('msg'), 'Wrong password.', 'msg bad');
+          $('f-pass').focus(); $('f-pass').select();
+        } else if (e.status) {
+          text($('msg'), 'Could not connect to ' + ssid + '.', 'msg bad');
+          text($('why'), (e.detail || '').slice(0, 220), 'why');
+        } else {
+          // No answer at all: the robot's hotspot pauses while its radio joins the network.
+          text($('msg'), 'Lost contact with the robot for a moment. If this device left the robot\'s hotspot, join it again. This page continues by itself.', 'msg busy');
+        }
+      })
+      .then(function () { busy = false; $('f-go').disabled = false; });
+  }
+
+  $('form').onsubmit = function (e) { e.preventDefault(); connect(); };
+  $('f-cancel').onclick = function () { if (!busy) unpick(); };
+  $('f-eye').onclick = function () { reveal($('f-pass').type === 'password'); $('f-pass').focus(); };
+  $('rescan').onclick = function () { if (!busy) scan(); };
+  $('retry').onclick = function () {
+    try { sessionStorage.removeItem('pc_cert_bounce'); } catch (e) {}
+    if (info && judge(info) === 'ok') pass(info);
+  };
+
+  // "Continue without internet": accepted by nginx until the robot reboots.
+  // From plain HTTP the choice is carried to the HTTPS copy of this page
+  // (skip=1), which sets the cookie where nginx will look for it.
+  var started = false;
+  function start() { if (!started) { started = true; tick(true); } }
+  function skip() {
+    fetch('/auth/nonce', { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (t) {
+      t = (t || '').trim();
+      if (!t) { start(); return; }
+      document.cookie = 'physicar_cert_skip=' + t + '; path=/; max-age=86400; samesite=lax';
+      location.replace(plain ? https + '/internet?skip=1&next=' + next : next);
+    }).catch(start);
+  }
+  $('skip').onclick = function (e) { e.preventDefault(); skip(); };
+
+  // On plain HTTP nginx has not looked at the cookies. Was "continue without
+  // internet" already chosen since the robot booted?
+  function chosen() {
+    var c = document.cookie.match(/(?:^|; )physicar_cert_skip=([^;]*)/);
+    if (!c) return Promise.resolve(false);
+    return fetch('/auth/nonce', { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; })
+      .then(function (t) { return !!t && t.trim() === c[1]; }).catch(function () { return false; });
+  }
+
+  if (!plain && /[?&]skip=1&/.test(location.search)) skip();
+  else if (plain) chosen().then(function (yes) { if (yes) location.replace(https + next); else start(); });
+  else start();
+})();
+</script>
+</body>
+</html>

@@ -7,6 +7,7 @@ Endpoints are mounted at /network/* and kiosk.py exposes /kiosk/* aliases for
 backward compatibility.
 """
 
+import os
 import subprocess
 import socket
 import re
@@ -34,6 +35,14 @@ def _is_sim() -> bool:
                     node.get_parameter("use_sim_time").value)
     except Exception:
         return False
+
+
+# Hotspots of kits are left out of the Wi-Fi lists: physicar-*, and names built like this kit's
+# own, <HOSTNAME_PREFIX>-<8-hex id> (physicar.sh checks the prefix and exports it).
+_KIT_AP = re.compile(
+    r'physicar-.*|%s-[0-9a-f]{8}' % re.escape(os.environ.get('HOSTNAME_PREFIX') or 'physicar'),
+    re.IGNORECASE,
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -126,7 +135,7 @@ def _parse_nmcli_scan() -> list[WifiNetwork]:
         ssid = parts[0].strip()
         if not ssid or ssid == '--' or ssid in seen:
             continue
-        if ssid.lower().startswith('physicar-'):
+        if _KIT_AP.fullmatch(ssid):
             continue
         seen.add(ssid)
         try:
@@ -210,7 +219,7 @@ def _parse_iw_scan_fallback() -> list[WifiNetwork]:
     out: list[WifiNetwork] = []
     for n in networks:
         if n['ssid'] and n['ssid'] not in seen:
-            if n['ssid'].lower().startswith('physicar-'):
+            if _KIT_AP.fullmatch(n['ssid']):
                 continue
             seen.add(n['ssid'])
             out.append(WifiNetwork(
@@ -371,111 +380,30 @@ async def internet_status():
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# TLS cert status
+# TLS cert refresh
 # ─────────────────────────────────────────────────────────────────────────────
 #
 # The host-side cert watcher (physicar.sh, fetch_cert_once loop) keeps
 # /etc/nginx/ssl/le.{crt,key} in sync with https://real-cert.physicar.ai.
-# When the on-disk cert is a valid LE cert, /run/physicar/le-cert-valid is
-# touched.  When it's missing/expired/self-signed, that flag is removed and
-# le.{crt,key} are reverted to the self-signed seed.
+# Whether that certificate is still valid is judged by the visiting browser
+# (static/internet.html, in front of https://real.physicar.ai/), not here: an
+# offline robot has no clock to judge it with.
 
-_LE_VALID_FLAG = "/run/physicar/le-cert-valid"
 _CERT_REFRESH_PID_FILE = "/run/physicar/cert-fetcher.pid"
-_LE_CRT_PATH = "/etc/nginx/ssl/le.crt"
-
-
-def _read_cert_metadata() -> dict:
-    """Run openssl to read le.crt fields."""
-    import datetime as _dt
-
-    out: dict = {"present": False}
-    try:
-        r = subprocess.run(
-            ["openssl", "x509", "-in", _LE_CRT_PATH, "-noout",
-             "-enddate", "-issuer", "-subject"],
-            capture_output=True, text=True, timeout=3,
-        )
-        if r.returncode != 0:
-            return out
-        out["present"] = True
-        for line in (r.stdout or "").splitlines():
-            if line.startswith("notAfter="):
-                ts = line[len("notAfter="):].strip()
-                try:
-                    dt = _dt.datetime.strptime(ts, "%b %d %H:%M:%S %Y %Z")
-                    out["expires_at"] = int(
-                        dt.replace(tzinfo=_dt.timezone.utc).timestamp()
-                    )
-                except Exception:
-                    pass
-            elif line.startswith("issuer="):
-                out["issuer"] = line[len("issuer="):].strip()
-            elif line.startswith("subject="):
-                out["subject"] = line[len("subject="):].strip()
-        if "issuer" in out and "subject" in out:
-            out["is_self_signed"] = (out["issuer"] == out["subject"])
-    except Exception:
-        pass
-    return out
-
-
-@router.get("/cert-status")
-async def cert_status():
-    """
-    Report on-disk TLS cert state for the kiosk gate overlay.
-
-    Returns:
-        valid: True iff the host watcher last saw a non-expired LE cert
-               covering real.physicar.ai (i.e. /run/physicar/le-cert-valid
-               touchfile present).
-        is_self_signed: True iff the on-disk cert is the self-signed seed.
-        expires_at: unix epoch (seconds, UTC) of cert notAfter, or null.
-        days_left: floor((expires_at - now) / 86400). Negative if expired.
-        issuer: openssl -issuer string (best-effort).
-    """
-    import os
-    import time as _time
-
-    if _is_sim():
-        # SIM mode runs without nginx/cert; treat as "valid" so kiosk
-        # never shows the gate during simulation.
-        return {
-            "valid": True,
-            "is_self_signed": False,
-            "expires_at": None,
-            "days_left": None,
-            "issuer": "sim",
-        }
-
-    valid = os.path.exists(_LE_VALID_FLAG)
-    meta = _read_cert_metadata()
-    expires_at = meta.get("expires_at")
-    days_left = None
-    if isinstance(expires_at, int):
-        days_left = (expires_at - int(_time.time())) // 86400
-
-    return {
-        "valid": valid,
-        "is_self_signed": bool(meta.get("is_self_signed", False)),
-        "expires_at": expires_at,
-        "days_left": days_left,
-        "issuer": meta.get("issuer"),
-    }
 
 
 @router.post("/cert-refresh")
 async def cert_refresh():
     """
-    Ask the host cert-watcher (physicar.sh) to fetch a new cert immediately
-    instead of waiting up to 3 minutes for its next tick.
+    Ask the host cert-watcher (physicar.sh) to fetch a new cert now instead
+    of waiting for its next try.
 
     Implementation: send SIGUSR1 to the PID stored in
     /run/physicar/cert-fetcher.pid.  The watcher's USR1 trap kills its inner
     `sleep`, which makes the loop fall through to fetch_cert_once().
 
-    Always returns 200 (best-effort); the kiosk will discover whether it
-    worked by polling /network/cert-status.
+    Always returns 200 (best-effort); static/internet.html sees the result
+    by polling /auth/cert.
     """
     import os
     import signal
@@ -535,26 +463,37 @@ async def ap_info():
     }
 
 
-def _estimated_regdom() -> Optional[str]:
-    """Regulatory domain for the netplan fallback: the majority Country IE in the
-    kernel's cached scan — the same estimate the boot-time hotspot setup uses.
-    Never a hardcoded country: this robot ships abroad. None when nothing is in
-    range, which leaves the kernel's world default in place."""
+def _saved_wifi_names(ssid: str) -> list[str]:
+    """NetworkManager names of the saved client profiles for this SSID."""
+    names: list[str] = []
     try:
-        r = subprocess.run(["iw", "dev", "wlan0", "scan", "dump"],
-                           capture_output=True, text=True, timeout=5)
+        listing = subprocess.run(
+            ["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"],
+            capture_output=True, text=True, timeout=10,
+        )
     except Exception:
-        return None
-    codes = re.findall(r"Country: ([A-Z]{2})", r.stdout or "")
-    if not codes:
-        return None
-    return max(set(codes), key=codes.count)
+        return names
+    for line in (listing.stdout or "").splitlines():
+        # nmcli -t escapes ':' inside fields with backslash
+        parts = [p.replace('\\:', ':') for p in re.split(r'(?<!\\):', line)]
+        if len(parts) < 2 or parts[1] != "802-11-wireless" or parts[0] == "physicar-hotspot":
+            continue
+        try:
+            det = subprocess.run(
+                ["nmcli", "-t", "-g", "802-11-wireless.ssid", "connection", "show", parts[0]],
+                capture_output=True, text=True, timeout=5,
+            )
+        except Exception:
+            continue
+        if det.returncode == 0 and det.stdout.strip().replace('\\:', ':') == ssid:
+            names.append(parts[0])
+    return names
 
 
 @router.post("/wifi/connect")
 async def wifi_connect(request: WifiConnectRequest):
     """
-    Connect to a WiFi network using nmcli (preferred) or netplan fallback.
+    Connect to a WiFi network with NetworkManager (nmcli).
     """
     if _is_sim():
         raise HTTPException(status_code=501, detail="WiFi control not available in simulation mode")
@@ -564,7 +503,6 @@ async def wifi_connect(request: WifiConnectRequest):
 
     is_enterprise = bool(request.identity)
 
-    # 1. Try nmcli
     try:
         if is_enterprise:
             con_name = f"wifi-{request.ssid[:20]}"
@@ -595,14 +533,14 @@ async def wifi_connect(request: WifiConnectRequest):
                 raise HTTPException(status_code=400, detail=error_msg or "Connection failed")
             else:
                 error_msg = result.stderr.strip() or result.stdout.strip()
-                if not any(x in error_msg for x in [
-                    "No such file or directory",
-                    "NetworkManager is not running",
-                    "not available",
-                    "unmanaged",
-                ]):
-                    raise HTTPException(status_code=400, detail=error_msg)
+                raise HTTPException(status_code=400, detail=error_msg or "Connection failed")
         else:
+            # nmcli cannot put a new password into a profile that already
+            # exists for this network ("802-11-wireless-security.key-mgmt:
+            # property is missing"), so a saved profile is replaced, not updated.
+            if request.password:
+                for saved_name in _saved_wifi_names(request.ssid):
+                    run_cmd(["sudo", "nmcli", "connection", "delete", saved_name], timeout=10)
             cmd = ["sudo", "nmcli", "dev", "wifi", "connect", request.ssid, "ifname", "wlan0"]
             if request.password:
                 cmd.extend(["password", request.password])
@@ -611,87 +549,24 @@ async def wifi_connect(request: WifiConnectRequest):
                 _bump_network()
                 return {"success": True, "message": f"Connected to {request.ssid}"}
             error_msg = result.stderr.strip()
-            if any(x in error_msg for x in [
-                "No such file or directory",
-                "NetworkManager is not running",
-                "No network with SSID",
-                "not available",
-                "unmanaged",
-            ]):
-                pass  # fall through to netplan
-            elif "Secrets were required" in error_msg or "password" in error_msg.lower():
+            if "No network with SSID" in error_msg:
+                # Not in NetworkManager's own list (any more): out of range, or
+                # the list the caller picked from was older.
+                raise HTTPException(status_code=404, detail="Network not found. Rescan and try again.")
+            if "Secrets were required" in error_msg or "password" in error_msg.lower():
+                # nmcli keeps the profile it has just made: do not leave one
+                # with a wrong password behind.
+                if request.password:
+                    for saved_name in _saved_wifi_names(request.ssid):
+                        run_cmd(["sudo", "nmcli", "connection", "delete", saved_name], timeout=10)
                 raise HTTPException(status_code=401, detail="Wrong password")
-            elif error_msg:
-                raise HTTPException(status_code=400, detail=error_msg)
+            raise HTTPException(status_code=400, detail=error_msg or "Connection failed")
     except HTTPException:
         raise
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=408, detail="Connection timeout")
     except FileNotFoundError:
-        pass
-
-    # 2. Netplan fallback
-    try:
-        psk = request.password or ""
-        _cc = _estimated_regdom()
-        _regdom = f'      regulatory-domain: "{_cc}"\n' if _cc else ""
-        if is_enterprise:
-            netplan_config = f'''network:
-  version: 2
-  wifis:
-    wlan0:
-      optional: true
-      dhcp4: true
-{_regdom}      access-points:
-        "{request.ssid}":
-          auth:
-            key-management: "eap"
-            method: "peap"
-            identity: "{request.identity}"
-            password: "{psk}"
-'''
-        else:
-            netplan_config = f'''network:
-  version: 2
-  wifis:
-    wlan0:
-      optional: true
-      dhcp4: true
-{_regdom}      access-points:
-        "{request.ssid}":
-          auth:
-            key-management: "psk"
-            password: "{psk}"
-'''
-        config_path = "/etc/netplan/60-wifi-kiosk.yaml"
-        write_cmd = ["sudo", "bash", "-c", f"cat > {config_path} << 'NETPLAN_EOF'\n{netplan_config}NETPLAN_EOF"]
-        result = run_cmd(write_cmd)
-        if result.returncode != 0:
-            raise HTTPException(status_code=500, detail=f"Failed to write config: {result.stderr}")
-        run_cmd(["sudo", "chmod", "600", config_path])
-        result = run_cmd(["sudo", "netplan", "apply"], timeout=30)
-        if result.returncode != 0:
-            run_cmd(["sudo", "rm", "-f", config_path])
-            error_msg = result.stderr.strip()
-            if "password" in error_msg.lower() or "invalid" in error_msg.lower():
-                raise HTTPException(status_code=401, detail="Invalid password format")
-            raise HTTPException(status_code=400, detail=f"Netplan apply failed: {error_msg}")
-        time.sleep(5)
-        check_result = run_cmd(["iw", "dev", "wlan0", "link"])
-        if request.ssid in check_result.stdout:
-            _bump_network()
-            return {"success": True, "message": f"Connected to {request.ssid}"}
-        elif "Not connected" in check_result.stdout:
-            raise HTTPException(status_code=401, detail="Connection failed - wrong password")
-        else:
-            _bump_network()
-            return {"success": True, "message": f"Connecting to {request.ssid}..."}
-    except HTTPException:
-        raise
-    except subprocess.TimeoutExpired:
-        raise HTTPException(status_code=408, detail="Connection timeout")
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Connection error: {str(e)}")
+        raise HTTPException(status_code=501, detail="nmcli not available")
 
 
 @router.get("/password")

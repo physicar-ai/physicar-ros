@@ -132,11 +132,15 @@ sudo chown -R physicar:physicar "$PHYSICAR_WS" /run/physicar
 SERIAL=$(tr -d '\0' </sys/firmware/devicetree/base/serial-number 2>/dev/null || echo "unknown")
 SERIAL_HASH=$(echo -n "$SERIAL" | sha256sum | head -c 16)
 
-if [ -f "$PHYSICAR_DIR/hostname" ]; then
-  REAL_HOSTNAME=$(tr -d '[:space:]' < "$PHYSICAR_DIR/hostname")
-else
-  REAL_HOSTNAME="physicar-${SERIAL_HASH:0:8}"
+# Kit name = host name = hotspot SSID: <prefix>-<id>. The prefix is a setting (HOSTNAME_PREFIX in
+# .env) and travels with a cloned SD card; the id comes from this board, so every kit keeps its
+# own name. An SSID holds 32 bytes; the id takes 9 of them.
+export HOSTNAME_PREFIX="${HOSTNAME_PREFIX:-physicar}"
+if ! ( LC_ALL=C; [[ "$HOSTNAME_PREFIX" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,21}[A-Za-z0-9])?$ ]] ); then
+  echo "[physicar] HOSTNAME_PREFIX '$HOSTNAME_PREFIX' rejected (letters, digits, hyphens; at most 23 characters); using physicar" >&2
+  HOSTNAME_PREFIX="physicar"
 fi
+REAL_HOSTNAME="${HOSTNAME_PREFIX}-${SERIAL_HASH:0:8}"
 
 if [ -f "$PHYSICAR_DIR/password" ]; then
   _PW=$(tr -d '[:space:]' < "$PHYSICAR_DIR/password")
@@ -589,6 +593,97 @@ HOTSPOT_KF
   fi
 ) &
 
+# ── Hotspot keeper ──
+# The hotspot is the way in when nothing else works. Two things left it unusable
+# for minutes or until reboot; this loop (root, a look every 5 s) deals with both.
+#
+# 1. The hotspot goes down. It was brought up only at boot and on a USB WiFi
+#    plug: after a NetworkManager restart it stayed down until reboot
+#    (2026-11-25). A hotspot that had been up for 2 minutes is brought back —
+#    once. On the onboard radio a hotspot start that fails takes wlan0's own
+#    link down with it (measured), so one that does not hold is left alone; with
+#    no WiFi link for 2 minutes there is nothing to lose and it is tried again.
+#    The hot-plug script does the work (same lock as the setup above).
+#
+# 2. A client that vanished without signing off (lid closed, adapter pulled, out
+#    of range) stays on the access point's list, and the onboard chip's firmware
+#    (CYW43455 7.45.265; RPi-Distro/firmware-nonfree issue 49, open) leaves that
+#    client's next sign-in unanswered: it cannot come back while the entry is
+#    there, and its own tries make the entry look active to the access point's
+#    5-minute inactivity check (2026-11-25: 15 failed tries in 10 minutes,
+#    connected 12 s after the entry was removed). So every listed client is
+#    asked directly at each look (the kernel's ARP probe: a live one answers
+#    within 0.1 s, a dead one is given up on after 3 tries, 3 s); one that
+#    leaves three looks in a row unanswered and sends no data either is taken
+#    off the list, 15-20 s after it vanished. That is longer than a client
+#    itself waits before it declares the link lost, and one taken off by
+#    mistake signs in again by itself.
+sudo bash -s -- "$PHYSICAR_ROS_DIR/deploy/real/usr/local/bin/physicar-wifi-hotspot-migrate.sh" <<'KEEPER' &
+migrate=$1
+armed=0    # 1 = the hotspot has held for 2 minutes: bring it back when it goes
+up=0       # looks in a row with the hotspot up
+nosta=0    # looks in a row with wlan0 not linked
+declare -A addr rx asked silent   # per client: address, data counter, asked at the last look, unanswered looks in a row
+
+drop_silent_clients() {   # $1 = the hotspot's interface
+  local dev=$1 mac n a
+  local -A listed=()
+  while read -r mac n; do
+    [ -n "$mac" ] || continue
+    listed[$mac]=1
+    a=$(ip -4 neigh show dev "$dev" 2>/dev/null | awk -v m="$mac" '$2 == "lladdr" && $3 == m { print $1; exit }')
+    [ -n "$a" ] && addr[$mac]=$a
+    if [ -z "${addr[$mac]:-}" ]; then      # never seen talking to us: the address the hotspot leased it
+      addr[$mac]=$(awk -v m="$mac" '$2 == m { print $3; exit }' "/var/lib/NetworkManager/dnsmasq-$dev.leases" 2>/dev/null)
+    fi
+    a=${addr[$mac]:-}
+    if [ "$n" != "${rx[$mac]:-}" ]; then   # data arrived since the last look (an answer to our question counts)
+      rx[$mac]=$n; silent[$mac]=0
+    elif [ "${asked[$mac]:-0}" = 1 ]; then
+      case "$(ip -4 neigh show "$a" dev "$dev" 2>/dev/null | awk '{ print $NF; exit }')" in
+        REACHABLE) silent[$mac]=0 ;;
+        FAILED|INCOMPLETE) silent[$mac]=$(( ${silent[$mac]:-0} + 1 )) ;;
+      esac
+    fi
+    asked[$mac]=0
+    [ -n "$a" ] || continue                # no address known: nothing to ask
+    if [ "${silent[$mac]:-0}" -ge 3 ]; then
+      echo "[physicar] Hotspot client $mac does not answer any more — taking it off the list so it can sign in again"
+      [ "$(wpa_cli -i "$dev" deauthenticate "$mac" 2>/dev/null </dev/null)" = "OK" ] \
+        || iw dev "$dev" station del "$mac" >/dev/null 2>&1
+      silent[$mac]=0
+      continue
+    fi
+    ip neigh replace "$a" lladdr "$mac" dev "$dev" nud probe 2>/dev/null && asked[$mac]=1
+  done < <(iw dev "$dev" station dump 2>/dev/null | awk '/^Station/ { if (m) print m, r; m = $2; r = "-" } /rx packets:/ { r = $3 } END { if (m) print m, r }')
+  for mac in "${!rx[@]}"; do
+    [ -n "${listed[$mac]:-}" ] || unset "rx[$mac]" "addr[$mac]" "asked[$mac]" "silent[$mac]"
+  done
+}
+
+while sleep 5; do
+  [ -e /run/physicar/hotspot-boot-done ] || continue
+  # no answer (NetworkManager restarting) is not "down": look again next time
+  active=$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null </dev/null) || continue
+  if iw dev wlan0 link 2>/dev/null | grep -q 'freq:'; then nosta=0; else nosta=$(( nosta + 1 )); fi
+  if printf '%s\n' "$active" | grep -q '^physicar-hotspot:'; then
+    up=$(( up + 1 ))
+    [ "$up" -ge 24 ] && armed=1
+    dev=$(printf '%s\n' "$active" | sed -n 's/^physicar-hotspot://p' | head -n 1)
+    [ -n "$dev" ] && drop_silent_clients "$dev"
+    continue
+  fi
+  up=0
+  [ "$armed" = 1 ] || [ "$nosta" -ge 24 ] || continue
+  armed=0
+  nosta=0
+  echo "[physicar] Hotspot is down — bringing it back"
+  "$migrate" restore >/dev/null 2>&1 </dev/null
+  # 75 = it could not even try (NetworkManager away): ask again at the next look
+  [ $? = 75 ] && armed=1
+done
+KEEPER
+
 # ────────────────── X11 Display ──────────────────
 
 # Xorg + splash in background — nothing below depends on :0 being ready
@@ -688,6 +783,7 @@ publish_nginx_map() {
 PW_ESC=$(nginx_escape "$PASSWORD")
 publish_nginx_map /etc/nginx/conf.d/physicar_password.map "\"${PW_ESC}\" 1;" || true
 publish_nginx_map /etc/nginx/conf.d/physicar_session.map  "\"${PW_ESC}.${BOOT_TOKEN}\" 1;" || true
+publish_nginx_map /etc/nginx/conf.d/physicar_boot.map     "\"${BOOT_TOKEN}\" 1;" || true
 sudo nginx -s reload 2>/dev/null || true
 
 # ────────────────── LE Cert Fetcher ──────────────────
@@ -699,6 +795,41 @@ LE_FP_FILE="/var/lib/physicar/cert-fingerprint"
 LE_VALID_FLAG="/run/physicar/le-cert-valid"
 SS_CRT="/etc/nginx/ssl/physicar.crt"
 SS_KEY="/etc/nginx/ssl/physicar.key"
+CERT_INFO_FILE="/etc/nginx/html/cert_info"
+CERT_MAP_FILE="/etc/nginx/conf.d/physicar_cert.map"
+
+# What the certificate on disk says, for the gate in front of
+# https://real.physicar.ai/ (nginx site file, static/internet.html). The dates
+# are not judged here: an offline robot has no clock to judge them with, the
+# visiting browser does it. nginx learns the new id before the page can hand
+# it out.
+publish_cert_info() {
+  local id="" nb="" na="" info
+  if [ -f "$LE_CRT" ] && ! sudo cmp -s "$SS_CRT" "$LE_CRT" 2>/dev/null \
+     && sudo openssl x509 -in "$LE_CRT" -noout -ext subjectAltName 2>/dev/null | grep -q 'real\.physicar\.ai'; then
+    id=$(sudo openssl x509 -in "$LE_CRT" -noout -fingerprint -sha256 2>/dev/null \
+           | sed 's/^.*=//' | tr -d ':' | tr 'A-F' 'a-f' | cut -c1-32)
+    nb=$(sudo openssl x509 -in "$LE_CRT" -noout -startdate -dateopt iso_8601 2>/dev/null | sed -e 's/^.*=//' -e 's/ /T/')
+    na=$(sudo openssl x509 -in "$LE_CRT" -noout -enddate -dateopt iso_8601 2>/dev/null | sed -e 's/^.*=//' -e 's/ /T/')
+    case "$id" in ""|*[!0-9a-f]*) id="" ;; esac
+    [ -n "$nb" ] && [ -n "$na" ] || id=""
+  fi
+  if [ -n "$id" ]; then
+    info="{\"id\":\"$id\",\"not_before\":\"$nb\",\"not_after\":\"$na\"}"
+  else
+    info='{"id":""}'
+  fi
+  [ -f "$CERT_MAP_FILE" ] && [ "$(cat "$CERT_INFO_FILE" 2>/dev/null)" = "$info" ] && return 0
+  if [ -n "$id" ]; then
+    publish_nginx_map "$CERT_MAP_FILE" "\"$id\" 1;" || return 1
+  else
+    publish_nginx_map "$CERT_MAP_FILE" "# no certificate" || return 1
+  fi
+  sudo nginx -s reload 2>/dev/null || true
+  printf '%s\n' "$info" | sudo tee "${CERT_INFO_FILE}.tmp" > /dev/null
+  sudo chmod 644 "${CERT_INFO_FILE}.tmp"
+  sudo mv "${CERT_INFO_FILE}.tmp" "$CERT_INFO_FILE"
+}
 
 le_cert_ok() {
   [ -f "$LE_CRT" ] && [ -f "$LE_KEY" ] || return 1
@@ -717,6 +848,7 @@ le_revert_to_self_signed() {
     sudo chmod 600 "$LE_KEY" 2>/dev/null || true
     sudo nginx -t >/dev/null 2>&1 && sudo nginx -s reload >/dev/null 2>&1 || true
   fi
+  publish_cert_info || true
 }
 
 le_install_new() {
@@ -739,15 +871,17 @@ le_install_new() {
   return 0
 }
 
+# Returns 0 when the robot holds the certificate the server currently offers,
+# 1 when that could not be established (offline, clock not set yet, bad download).
 fetch_cert_once() {
   local meta="/tmp/physicar-cert-meta.json"
   local new_crt="${LE_CRT}.new" new_key="${LE_KEY}.new"
   if le_cert_ok; then sudo touch "$LE_VALID_FLAG"; else le_revert_to_self_signed; fi
-  curl -fsS --max-time 5 -o "$meta" "$CERT_URL/meta.json" 2>/dev/null || return 0
+  curl -fsS --max-time 5 -o "$meta" "$CERT_URL/meta.json" 2>/dev/null || return 1
   local remote_fp
   remote_fp=$(jq -r '.fingerprint // empty' "$meta" 2>/dev/null)
   rm -f "$meta"
-  [ -n "$remote_fp" ] || return 0
+  [ -n "$remote_fp" ] || return 1
   if le_cert_ok; then
     local local_fp; local_fp=$(cat "$LE_FP_FILE" 2>/dev/null)
     [ "$local_fp" = "$remote_fp" ] && return 0
@@ -755,28 +889,42 @@ fetch_cert_once() {
   sudo rm -f "$new_crt" "$new_key"
   sudo curl -fsS --max-time 15 -o "$new_crt" "$CERT_URL/fullchain.pem" 2>/dev/null \
     && sudo curl -fsS --max-time 15 -o "$new_key" "$CERT_URL/privkey.pem" 2>/dev/null \
-    || { sudo rm -f "$new_crt" "$new_key"; return 0; }
+    || { sudo rm -f "$new_crt" "$new_key"; return 1; }
   if ! le_install_new "$new_crt" "$new_key" "$remote_fp"; then
-    sudo rm -f "$new_crt" "$new_key"; return 0
+    sudo rm -f "$new_crt" "$new_key"; return 1
   fi
   if sudo nginx -t >/dev/null 2>&1; then
     sudo nginx -s reload >/dev/null 2>&1 || true
     sudo touch "$LE_VALID_FLAG"
   fi
+  publish_cert_info || true
+  return 0
 }
 
+# Fetch shortly after boot and at once when the network changes (USR1 from the
+# NetworkManager dispatcher, /network/cert-refresh). A failed try is repeated
+# soon (5 s, doubling up to 3 min): on a robot that was off for a long time the
+# first try fails only because the clock has not been set yet. Once up to date,
+# look again every 6 hours.
 (
   SLEEP_PID=""
-  trap '[ -n "$SLEEP_PID" ] && kill "$SLEEP_PID" 2>/dev/null; SLEEP_PID=""' USR1
+  CERT_WAIT=5
+  trap 'CERT_WAIT=0; [ -n "$SLEEP_PID" ] && kill "$SLEEP_PID" 2>/dev/null; SLEEP_PID=""' USR1
   echo "$BASHPID" > /run/physicar/cert-fetcher.pid
-  sleep 5 & SLEEP_PID=$!; wait "$SLEEP_PID" 2>/dev/null; SLEEP_PID=""
   while true; do
-    fetch_cert_once || true
-    sleep 180 & SLEEP_PID=$!; wait "$SLEEP_PID" 2>/dev/null; SLEEP_PID=""
+    sleep "$CERT_WAIT" & SLEEP_PID=$!; wait "$SLEEP_PID" 2>/dev/null; SLEEP_PID=""
+    if fetch_cert_once; then
+      CERT_WAIT=21600
+    elif [ "$CERT_WAIT" -lt 5 ] || [ "$CERT_WAIT" -gt 180 ]; then
+      CERT_WAIT=5
+    else
+      CERT_WAIT=$(( CERT_WAIT * 2 )); [ "$CERT_WAIT" -gt 180 ] && CERT_WAIT=180
+    fi
   done
 ) &
 
 if ! le_cert_ok; then le_revert_to_self_signed; fi
+publish_cert_info || true
 
 # ────────────────── Ownership ──────────────────
 
@@ -1086,48 +1234,6 @@ except Exception:
     pass
 PYDND
 
-# ── Built-in chat extension: disabled by default (one-time seed) ──
-# The stock Chat view is the built-in GitHub.copilot-chat extension. VS Code keeps
-# "chat.disableAIFeatures" in step with that extension's ENABLEMENT: while it is enabled,
-# every extensions-service change sets the setting back to false (removes the key) —
-# which is why the seeded key kept vanishing (2026-10-14, verified in the 4.141 bundle).
-# Disabling the extension is the switch VS Code honours; it then writes the setting to
-# true itself. One-time (marker row): whatever the user does afterwards is respected.
-# physicar-code.service starts in parallel with this script, so the workbench may already
-# have loaded the old list — restart it once when the seed changed something (boot only,
-# nobody is connected yet). Failures never block boot.
-_chat_seed_out=$(python3 - <<'PYCHAT' 2>/dev/null || true
-import json, os, sqlite3
-p = os.path.expanduser('~/.local/share/code-server/User/globalStorage/state.vscdb')
-os.makedirs(os.path.dirname(p), exist_ok=True)
-EXT = 'GitHub.copilot-chat'
-try:
-    db = sqlite3.connect(p, timeout=3)
-    db.execute('CREATE TABLE IF NOT EXISTS ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)')
-    if db.execute("SELECT 1 FROM ItemTable WHERE key='physicar.builtinChatSeeded'").fetchone() is None:
-        row = db.execute("SELECT value FROM ItemTable WHERE key='extensionsIdentifiers/disabled'").fetchone()
-        lst = []
-        if row and row[0]:
-            try: lst = json.loads(row[0].decode() if isinstance(row[0], bytes) else row[0]) or []
-            except Exception: lst = []
-        if not any(isinstance(x, dict) and str(x.get('id', '')).lower() == EXT.lower() for x in lst):
-            lst.append({'id': EXT})
-            db.execute("INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('extensionsIdentifiers/disabled', ?)", (json.dumps(lst),))
-            print('changed')
-        db.execute("INSERT OR REPLACE INTO ItemTable (key, value) VALUES ('physicar.builtinChatSeeded', '1')")
-        db.commit()
-    db.close()
-except Exception as e:
-    print('error ' + str(e))
-PYCHAT
-)
-if [ "$_chat_seed_out" = "changed" ]; then
-  echo "[chat-seed] built-in chat extension disabled (GitHub.copilot-chat) — restarting code-server once"
-  sudo systemctl restart physicar-code.service 2>/dev/null || true
-elif [ -n "$_chat_seed_out" ]; then
-  echo "[chat-seed] $_chat_seed_out"
-fi
-
 # ── settings.json merge seed (symlink → real-file transition) ──
 # The old symlink (repo file, root-owned/read-only) made user settings saves fail,
 # resurrecting an unsaved settings.json editor every session.
@@ -1389,6 +1495,13 @@ if [ "$DEV" != "true" ] && [ -f "$PHYSICAR_ROS_DIR/updater.sh" ]; then
         patch_codeserver_default_folder || true
         brand_codeserver || true
         converge_codeserver_settings "$CODE_USER_DIR/settings.json" || true
+        # physicar-code.service is a symlink into the checkout as well: systemd still
+        # holds the unit as it was before this update
+        if [ "$(systemctl show physicar-code.service -p NeedDaemonReload --value 2>/dev/null)" = "yes" ]; then
+            echo "[physicar] physicar-code.service changed — reloading it"
+            sudo -n systemctl daemon-reload >/dev/null 2>&1 \
+                && sudo -n systemctl restart physicar-code.service >/dev/null 2>&1 || true
+        fi
         # the VNC wallpaper was painted above from the old checkout — repaint from the new one
         DISPLAY=:1 bash "$PHYSICAR_ROS_DIR/deploy/vnc/set-wallpaper.sh" &>/dev/null &
     fi
