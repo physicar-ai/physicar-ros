@@ -1441,7 +1441,8 @@ git config --global --add safe.directory "$PHYSICAR_ROS_DIR" 2>/dev/null || true
 clean_build() {
     echo "[physicar] Running clean build..."
     rm -rf "$PHYSICAR_WS/build" "$PHYSICAR_WS/install" "$PHYSICAR_WS/log"
-    cd "$PHYSICAR_WS" && colcon build --symlink-install 2>&1
+    # same build type as updater.sh (safe_build): a different one makes the next update recompile everything
+    cd "$PHYSICAR_WS" && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release 2>&1
 }
 
 do_build() {
@@ -1453,7 +1454,7 @@ do_build() {
         # Serialize with the updater's safe_build (same lock file): two
         # concurrent colcon builds in one workspace corrupt each other.
         flock -x 200
-        cd "$PHYSICAR_WS" && colcon build --symlink-install 2>&1 || {
+        cd "$PHYSICAR_WS" && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release 2>&1 || {
             echo "[physicar] Build failed. Retrying clean..."
             clean_build
         }

@@ -425,9 +425,16 @@ chmod o+x /home/physicar
 echo 'physicar ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/physicar
 chmod 440 /etc/sudoers.d/physicar
 
-# Initial colcon build
-sudo -u physicar bash -c 'set +u; source /opt/ros/lyrical/setup.bash; set -u; cd '"$PHYSICAR_WS"' && colcon build --symlink-install'
+# Initial colcon build — with the SAME build type as updater.sh (safe_build). An image built without it
+# had every package recompiled by the first update (1 min 40 s measured 2026-12-02; 5 s once the cache
+# already holds the build type), during which the App shows nothing.
+sudo -u physicar bash -c 'set +u; source /opt/ros/lyrical/setup.bash; set -u; cd '"$PHYSICAR_WS"' && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release'
 rm -rf "$PHYSICAR_WS/log"
+# Stamp the revision this install/ was built from — physicar.sh (verify_install) compares it with the
+# checkout at boot and rebuilds when it differs or is missing: without the stamp every new simulator
+# ran one extra build on its first boot (as install-real.sh already does).
+# (written AS physicar: the boot script rewrites this file as that user after a self-heal build)
+sudo -u physicar bash -c 'git -C "$1" rev-parse HEAD > "$2/install/.physicar-head"' _ "$PHYSICAR_ROS_DIR" "$PHYSICAR_WS"
 
 # ┌─────────────────────────────────────────────────────────────────────────────┐
 # │  7. Cleanup                                                                │

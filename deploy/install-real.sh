@@ -813,8 +813,9 @@ systemctl enable physicar.service
 systemctl enable physicar-code.service
 systemctl enable physicar-startup.service
 
-# Initial ROS 2 workspace build
-sudo -u physicar bash -c 'set +u; source /opt/ros/lyrical/setup.bash; set -u; cd '"$PHYSICAR_WS"' && colcon build --symlink-install'
+# Initial ROS 2 workspace build — with the SAME build type as updater.sh (safe_build): otherwise the first
+# update recompiles every package (see install-sim.sh).
+sudo -u physicar bash -c 'set +u; source /opt/ros/lyrical/setup.bash; set -u; cd '"$PHYSICAR_WS"' && colcon build --symlink-install --cmake-args -DCMAKE_BUILD_TYPE=Release'
 rm -rf "$PHYSICAR_WS/log"
 # Stamp the revision this install/ was built from — physicar.sh (verify_install)
 # compares it with the checkout at boot and rebuilds the whole workspace when
