@@ -53,8 +53,9 @@ def states(
 
 
 def odom():
-    """GET /odom — odometry as JSON (pose + twist). Teleports in the simulator do
-    not reset it — robot_odom_reset does.
+    """GET /odom — odometry as JSON (pose + twist), counted from its last reset:
+    robot_odom_reset, or in the simulator Reset Positions and moving the car in
+    the 3D view, which reset it by themselves.
     """
     r = requests.get("http://localhost/odom", timeout=10)
     r.raise_for_status()
@@ -66,9 +67,11 @@ def odom():
 
 def odom_reset():
     """POST /odom/reset — zero the odometry now (laser odometry + EKF → (0, 0, 0)
-    in `odom`). Call it after the car was teleported or placed by hand
-    (sim_pose, Move Objects in the 3D view, lifting the real robot): odometry
-    does not notice that by itself. The next /odom reflects it within ~0.1 s.
+    in `odom`). Call it after the real robot was lifted and set down somewhere
+    else (odometry does not notice that by itself) or to make the current spot
+    the new origin. The simulator does it by itself after Reset Positions and
+    after the car is moved in the 3D view. The next /odom reflects it within
+    ~0.1 s.
     """
     r = requests.post("http://localhost/odom/reset", timeout=15)
     r.raise_for_status()

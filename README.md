@@ -132,7 +132,7 @@ Command-based playback on the robot speaker (played in the browser viewer in SIM
 
 ## Tool Server (`physicar_tools`)
 
-FastAPI service (`physicar_tools/tools_server.py`, loopback `127.0.0.1:9004`) serving the AI chat's Python tools: the bundled `robot.py` (Web API mirror), `sim.py` (sim API), `utils.py`, plus the student's `~/physicar_ws/agent/tools.py` (custom tools — installed by the PhysiCar panel). Launched by the bringup launch files with `respawn=True` — a crash or an intentional `/reload` comes back within a second, and a broken custom script never takes the server down (the last working module keeps serving while the import error is reported).
+FastAPI service (`physicar_tools/tools_server.py`, loopback `127.0.0.1:9004`) serving the AI chat's Python tools: the bundled `robot.py` (Web API mirror) and `utils.py`, plus the student's `~/physicar_ws/agent/tools.py` (custom tools — installed by the PhysiCar panel). Launched by the bringup launch files with `respawn=True` — a crash or an intentional `/reload` comes back within a second, and a broken custom script never takes the server down (the last working module keeps serving while the import error is reported).
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -156,7 +156,7 @@ Built-in tools (`robot.py` → `robot_*`, `utils.py` → `utils_*`; the docstrin
 | `robot_speed`, `robot_steering`, `robot_camera_pan`, `robot_camera_tilt` | Read without `value`, set with it — radians, m/s, the endpoint's contract (`robot_speed` with `duration` blocks until the drive ends) |
 | `robot_audio_play`, `robot_audio_stop`, `robot_audio_volume`, `robot_audio` | `/audio/play`, `/audio/stop`, `/audio/volume` (an item with `id`, the master without), `/audio` |
 | `robot_info` | `GET /info` plus the checkout's `VERSION` file — mode, generation (number + key), robot software version, hardware/software/physical summary, serial |
-| `robot_odom_reset` | `POST /odom/reset` — zero the odometry (laser odometry + EKF) after a teleport or a hand placement |
+| `robot_odom_reset` | `POST /odom/reset` — zero the odometry (laser odometry + EKF) after the real robot was lifted and set down somewhere else, or to make the current spot the origin (the simulator does it by itself after a teleport) |
 | `robot_restart` | `POST /api/restart` behind `confirm=true` (without it: what it would do) — restarts the robot software; running programs lose the robot, the tool server restarts with it |
 | `utils_sleep`, `utils_music_search`, `utils_wake_reserve`, `utils_wake_status`, `utils_wake_cancel` | Timed sequences, iTunes previews, wake tickets (reserve / state / withdraw) |
 

@@ -64,8 +64,7 @@ server {
     # Reachable ONLY from the simulator (.3). The host address (.1) must NOT be
     # allowed: the host port mapping (docker-proxy) delivers browser traffic from
     # the gate with 172.30.0.1 as source, so allowing .1 would expose the runner to
-    # the internet. The judge starts runs through the simulator's /evaluation/start
-    # (judge mode lets non-workspace sources through) or with docker exec.
+    # the internet.
     location /evaluation/ {
         allow 172.30.0.3;
         deny all;

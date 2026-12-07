@@ -288,7 +288,7 @@ function _sensorModalEsc(e) { if (e.key === 'Escape') closeSensorModal(); }
 
 /* ===== Container Restart ===== */
 async function restartContainer() {
-  const ok = await confirmModal('Restart PhysiCar ROS?\nThis will rebuild and relaunch all nodes.', { danger: true, confirmText: 'Restart' });
+  const ok = await confirmModal('Restart PhysiCar ROS?\nThis will rebuild and relaunch all nodes.', { okText: 'Restart' });
   if (!ok) return;
   const btn = $('btn-restart');
   if (btn) { btn.disabled = true; btn.textContent = 'Restarting…'; }

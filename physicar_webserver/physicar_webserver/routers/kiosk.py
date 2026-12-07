@@ -307,6 +307,7 @@ class _CalibrationBroadcaster:
                                 "pan_center": result.get('pan_center', 0.0),
                                 "tilt_center": result.get('tilt_center', 0.0),
                                 "reverse_direction": result.get('reverse_direction', False),
+                                "speed_gain": result.get('speed_gain', 1.0),
                             }
                             payload = json.dumps(data, sort_keys=True)
                             if payload != self._last_payload:

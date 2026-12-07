@@ -56,8 +56,8 @@ sys.path.insert(0, HERE)    # tool scripts may import pcwake / sibling helpers
 
 
 # Which machine this is — set explicitly by the bringup launch ("sim"/"real").
-# The simulator tools are not here: the simulator API answers the browser only, so the
-# extension carries them (physicar-ext/sim-tools.js) and calls through its panel webview.
+# There are no simulator tools: the AI agent uses only what the real robot also has
+# (the extension's own sim_* tools were removed as well).
 SECTIONS = {
     "robot": {"path": os.path.join(HERE, "robot.py"), "enabled": lambda: True},
     "utils": {"path": os.path.join(HERE, "utils.py"), "enabled": lambda: True},

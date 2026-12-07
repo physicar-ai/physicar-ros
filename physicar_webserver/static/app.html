@@ -178,6 +178,9 @@ body:not(.sim-mode) #divider2{display:none}
 .wm-badge{position:absolute;top:5px;right:5px;font-size:9px;font-weight:700;letter-spacing:.06em;
   padding:2px 5px;border-radius:4px;background:rgba(126,87,194,.92);color:#fff;line-height:1.2;pointer-events:none}
 .wm-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+/* the world's text written at publish — two lines at most (the whole text is the tooltip); mirrors the simulator's gzweb.css */
+.wm-desc{font-size:10px;line-height:1.35;color:var(--fg2);margin:1px 0 2px;overflow:hidden;
+  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 /* Two-line sub: size on its own line, then id + copy + delete. flex-wrap +
    the size span's full flex-basis force the break, so the trash button can
    never be pushed out past the card edge. */
@@ -831,6 +834,17 @@ body:not(.sim-mode) #divider2{display:none}
         navigator.clipboard.writeText(id).then(() => done(true), () => done(false));
       else done(false);
     }
+    // The texts the platform writes when a world is published come per language ({en, ko}): the browser's language,
+    // English when that is missing; a plain string is shown as it is (mirrors pcPickText in the simulator's gzweb.js)
+    function pickText(v){
+      if (typeof v === 'string') return v;
+      if (!v || typeof v !== 'object') return '';
+      const langs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || 'en'];
+      for (const x of langs) { const l = String(x || '').toLowerCase().split('-')[0]; if (l && typeof v[l] === 'string' && v[l]) return v[l]; }
+      if (typeof v.en === 'string' && v.en) return v.en;
+      for (const k in v) { if (typeof v[k] === 'string' && v[k]) return v[k]; }
+      return '';
+    }
     // Card common part: thumbnail + name + (size · ID · copy) row
     function makeCard(display, isCurrent){
       const card = document.createElement('div');
@@ -887,6 +901,13 @@ body:not(.sim-mode) #divider2{display:none}
         const isOfficial = !customs.includes(w);
         const isCurrent = w.name === current;
         const { card, img, sub } = makeCard(w.display || w.name, isCurrent);
+        // the world's own text, written when it was published (/sim/api/worlds `description`) — two lines at most
+        const wdesc = pickText(w.description);
+        if (wdesc) {
+          const de = document.createElement('div');
+          de.className = 'wm-desc'; de.textContent = wdesc; de.title = wdesc;
+          card.insertBefore(de, sub);
+        }
         if (isOfficial) {
           const badge = document.createElement('span');
           badge.className = 'wm-badge'; badge.textContent = 'OFFICIAL';
@@ -965,7 +986,7 @@ body:not(.sim-mode) #divider2{display:none}
         inp.addEventListener('input', () => { go.disabled = installing || !WORLD_ID.test((inp.value || '').trim().toLowerCase()); });
         // the way to a world of your own — shown only while an ID is being entered
         const mk = document.createElement('a'); mk.className = 'wm-add-link';
-        mk.href = 'https://physicar.ai/worlds/world-builder/'; mk.target = '_blank'; mk.rel = 'noopener';
+        mk.href = 'https://physicar.ai/world-builder/'; mk.target = '_blank'; mk.rel = 'noopener';
         mk.textContent = 'Make your own in the World Builder \u2197';
         // inside the editor webview a plain _blank link goes nowhere — the same relay as the ↗ panel buttons
         mk.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); openInTab(mk.href); });
