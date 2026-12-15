@@ -102,6 +102,9 @@
   //              certificate does, and continue (nothing is shown);
   //   invalid -> ask for the robot to be put on the internet, where it
   //              fetches the current certificate by itself.
+  // Before it asks, it offers the robot the certificate this browser may
+  // carry from physicar.ai (offer() below): a robot that takes it needs no
+  // internet, and the page continues as if the certificate had been valid.
   //
   // The page is also served over plain HTTP: a browser that could not use
   // the certificate falls back to http://real.physicar.ai/ (or starts
@@ -157,6 +160,25 @@
 
   var shown = false, online = false, onlineSince = 0, joined = '', joinedAt = 0, leaving = false;
   var lastPoke = 0, info = null, state = 'none', ticks = 0, checkNow = false;
+  var offered = false, carried = false;
+
+  // A browser that visited https://physicar.ai while online keeps the current
+  // certificate in cookies that are sent to /network/cert-offer only (the
+  // request has no body: the cookies are the offer). The robot installs it
+  // only if it is genuine and newer than its own. One try per page load.
+  // Nothing is shown while the robot looks at it, for 4 s at most (without an
+  // offer the answer is immediate). An answer that comes later still counts.
+  function offer(done) {
+    offered = true;
+    var timer = setTimeout(function () { timer = 0; done(); }, 4000);
+    getJson('/network/cert-offer', { method: 'POST' })
+      .then(function (r) { carried = !!(r && r.installed); }, function () {})
+      .then(function () {
+        if (timer) { clearTimeout(timer); done(); return; }
+        if (!carried) return;
+        getJson('/auth/cert').then(function (i) { if (judge(i) === 'ok') pass(i); }, function () {});
+      });
+  }
 
   // Two views, switched by one fact only: does the robot have internet?
   //   no  -> the ways to give it internet (Wi-Fi list, LAN cable);
@@ -230,13 +252,26 @@
       // A failed read keeps what was known: the robot can be out of reach for a moment.
       if (i || first) info = i;
       state = judge(info);
+      // Sent back here with a cookie for another certificate: not a bounce, the
+      // robot's certificate changed since that cookie was set (it downloaded a
+      // new one, or a browser handed one over while this tab was open). A
+      // browser that keeps no cookie at all still counts as bounced.
+      if (first && bounces && info && info.id) {
+        var held = document.cookie.match(/(?:^|; )physicar_cert=([^;]*)/);
+        if (held && held[1] !== info.id) {
+          bounces = 0;
+          try { sessionStorage.setItem('pc_cert_bounce', '0'); } catch (e) {}
+        }
+      }
       if (state === 'ok' && (bounces === 0 || (!first && bounces < 3))) {
-        if (!shown) { pass(info); return; }
+        // carried: this browser handed the certificate over, the robot was never online.
+        if (!shown || carried) { pass(info); return; }
         leaving = true;
         render();
         setTimeout(function () { pass(info); }, 600);
         return;
       }
+      if (!offered && (state === 'expired' || state === 'none')) { offer(tick); return; }
       show();
       render();
       // /auth/cert is a static file; the internet check costs the robot more, so ask less often.

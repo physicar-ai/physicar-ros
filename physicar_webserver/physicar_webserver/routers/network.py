@@ -7,19 +7,34 @@ Endpoints are mounted at /network/* and kiosk.py exposes /kiosk/* aliases for
 backward compatibility.
 """
 
+import asyncio
+import concurrent.futures
 import os
 import subprocess
 import socket
 import re
 import time
 from typing import Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from physicar_webserver.auth import get_password
 from physicar_webserver.ros_bridge import get_ros_bridge
 
 router = APIRouter(prefix="/network", tags=["Network"])
+
+# nmcli / iw / ip calls take seconds (a scan about 20 s, a connect up to 30 s
+# per step). The endpoints below run them on this one worker, never on the
+# event loop (which would freeze every stream and the drive keep-alive in the
+# meantime). One worker keeps them in order, as the loop did; the camera and
+# lidar streams keep the default executor's threads.
+_NET_WORKER = concurrent.futures.ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="network")
+
+
+async def _off_loop(fn, *args):
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_NET_WORKER, fn, *args)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -76,6 +91,31 @@ class NetworkInfo(BaseModel):
 # WiFi scan helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _nmcli_fields(line: str) -> list[str]:
+    """Fields of one line of `nmcli -t` / `-g` output. Terse mode separates
+    fields with ':' and escapes ':' and '\\' inside a value with '\\'
+    (`Lab\\: 5G` is the network "Lab: 5G")."""
+    fields, cur, escaped = [], [], False
+    for ch in line:
+        if escaped:
+            cur.append(ch)
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == ":":
+            fields.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    fields.append("".join(cur))
+    return fields
+
+
+def _nmcli_value(text: str) -> str:
+    """The single value printed by `nmcli -g <field>`, unescaped."""
+    return ":".join(_nmcli_fields(text.strip()))
+
+
 def _decode_iw_ssid(raw: str) -> str:
     try:
         decoded = re.sub(
@@ -129,7 +169,7 @@ def _parse_nmcli_scan() -> list[WifiNetwork]:
     for line in result.stdout.strip().split('\n'):
         if not line.strip():
             continue
-        parts = line.split(':')
+        parts = _nmcli_fields(line)
         if len(parts) < 4:
             continue
         ssid = parts[0].strip()
@@ -300,6 +340,10 @@ def _get_network_info() -> NetworkInfo:
 @router.get("/info", response_model=NetworkInfo)
 async def network_info():
     """Get current network information (IP, hostname, mDNS, connected SSID)."""
+    return await _off_loop(_network_info_blocking)
+
+
+def _network_info_blocking() -> NetworkInfo:
     if _is_sim():
         try:
             hostname = socket.gethostname()
@@ -332,12 +376,16 @@ async def wifi_scan():
     """Scan for available WiFi networks."""
     if _is_sim():
         return []
-    return _parse_iw_scan()
+    return await _off_loop(_parse_iw_scan)
 
 
 @router.get("/internet")
 async def internet_status():
     """Check internet connectivity via WiFi (wlan0) and Ethernet (eth0)."""
+    return await _off_loop(_internet_status_blocking)
+
+
+def _internet_status_blocking() -> dict:
     if _is_sim():
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -422,9 +470,38 @@ async def cert_refresh():
         return {"signalled": False, "reason": str(e)}
 
 
+@router.post("/cert-offer")
+async def cert_offer(request: Request):
+    """
+    Take the certificate this browser carries from physicar.ai.
+
+    A browser that visited https://physicar.ai while online keeps the current
+    certificate of real.physicar.ai in cookies that are sent to this address
+    only. The request has no body and no parameters: the cookies are the
+    offer. They are rebuilt into the two PEM files and handed to the host
+    cert-watcher (physicar.sh, install_offered_cert), which installs them only
+    if the chain leads to a root the system trusts, the name and the key
+    match, and the certificate expires later than the one the robot has.
+
+    Returns {"installed": bool, "reason": str} (see cert_offer.handle).
+    static/internet.html calls this before it asks for the robot to be put on
+    the internet, static/js/cert-offer.js once per load of the workbench page.
+    """
+    if _is_sim():
+        return {"installed": False, "reason": "sim"}
+
+    from physicar_webserver import cert_offer as _cert_offer
+    # Waits for the watcher (up to a few seconds): keep the event loop free.
+    return await asyncio.to_thread(_cert_offer.handle, dict(request.cookies))
+
+
 @router.get("/ap")
 async def ap_info():
     """Get AP (hotspot) information: SSID, password, URL, IP."""
+    return await _off_loop(_ap_info_blocking)
+
+
+def _ap_info_blocking() -> dict:
     if _is_sim():
         return {"ssid": "", "password": "", "ip": "", "url": "", "active": False}
 
@@ -474,8 +551,7 @@ def _saved_wifi_names(ssid: str) -> list[str]:
     except Exception:
         return names
     for line in (listing.stdout or "").splitlines():
-        # nmcli -t escapes ':' inside fields with backslash
-        parts = [p.replace('\\:', ':') for p in re.split(r'(?<!\\):', line)]
+        parts = _nmcli_fields(line)
         if len(parts) < 2 or parts[1] != "802-11-wireless" or parts[0] == "physicar-hotspot":
             continue
         try:
@@ -485,7 +561,7 @@ def _saved_wifi_names(ssid: str) -> list[str]:
             )
         except Exception:
             continue
-        if det.returncode == 0 and det.stdout.strip().replace('\\:', ':') == ssid:
+        if det.returncode == 0 and _nmcli_value(det.stdout) == ssid:
             names.append(parts[0])
     return names
 
@@ -495,6 +571,12 @@ async def wifi_connect(request: WifiConnectRequest):
     """
     Connect to a WiFi network with NetworkManager (nmcli).
     """
+    result = await _off_loop(_wifi_connect_blocking, request)
+    _bump_network()   # returns only on success (every failure raises)
+    return result
+
+
+def _wifi_connect_blocking(request: WifiConnectRequest) -> dict:
     if _is_sim():
         raise HTTPException(status_code=501, detail="WiFi control not available in simulation mode")
 
@@ -524,7 +606,6 @@ async def wifi_connect(request: WifiConnectRequest):
             if result.returncode == 0:
                 result = run_cmd(["sudo", "nmcli", "connection", "up", con_name], timeout=30)
                 if result.returncode == 0:
-                    _bump_network()
                     return {"success": True, "message": f"Connected to {request.ssid}"}
                 error_msg = result.stderr.strip()
                 run_cmd(["sudo", "nmcli", "connection", "delete", con_name], timeout=10)
@@ -546,7 +627,6 @@ async def wifi_connect(request: WifiConnectRequest):
                 cmd.extend(["password", request.password])
             result = run_cmd(cmd, timeout=30)
             if result.returncode == 0:
-                _bump_network()
                 return {"success": True, "message": f"Connected to {request.ssid}"}
             error_msg = result.stderr.strip()
             if "No network with SSID" in error_msg:
@@ -593,6 +673,10 @@ def _run_cmd(cmd: list[str], timeout: int = 10) -> subprocess.CompletedProcess:
 @router.get("/wifi/saved", response_model=list[SavedConnection])
 async def wifi_saved_list():
     """List saved WiFi connections (NetworkManager)."""
+    return await _off_loop(_wifi_saved_list_blocking)
+
+
+def _wifi_saved_list_blocking() -> list[SavedConnection]:
     if _is_sim():
         return []
     try:
@@ -610,9 +694,7 @@ async def wifi_saved_list():
     for line in result.stdout.strip().split("\n"):
         if not line.strip():
             continue
-        # nmcli -t escapes ':' inside fields with backslash
-        parts = re.split(r'(?<!\\):', line)
-        parts = [p.replace('\\:', ':') for p in parts]
+        parts = _nmcli_fields(line)
         if len(parts) < 4:
             continue
         name, ctype, autoconn, active = parts[0], parts[1], parts[2], parts[3]
@@ -626,7 +708,7 @@ async def wifi_saved_list():
                 timeout=5,
             )
             if det.returncode == 0 and det.stdout.strip():
-                ssid = det.stdout.strip()
+                ssid = _nmcli_value(det.stdout)
         except Exception:
             pass
         saved.append(SavedConnection(
@@ -641,6 +723,12 @@ async def wifi_saved_list():
 @router.delete("/wifi/saved/{name}")
 async def wifi_saved_delete(name: str):
     """Delete a saved WiFi connection by NetworkManager connection name."""
+    result = await _off_loop(_wifi_saved_delete_blocking, name)
+    _bump_network()   # returns only on success (every failure raises)
+    return result
+
+
+def _wifi_saved_delete_blocking(name: str) -> dict:
     if _is_sim():
         raise HTTPException(status_code=501, detail="WiFi control not available in simulation mode")
     try:
@@ -650,7 +738,6 @@ async def wifi_saved_delete(name: str):
             if "unknown connection" in err.lower() or "not found" in err.lower():
                 raise HTTPException(status_code=404, detail=f"Connection '{name}' not found")
             raise HTTPException(status_code=400, detail=err or "Delete failed")
-        _bump_network()
         return {"success": True, "message": f"Removed {name}"}
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=408, detail="Delete timeout")
@@ -670,6 +757,12 @@ async def wifi_activate(request: WifiActivateRequest):
     the credentials (PSK/EAP/identity) stored, so we just `nmcli connection
     up` it instead of re-prompting the user for a password.
     """
+    result = await _off_loop(_wifi_activate_blocking, request)
+    _bump_network()   # returns only on success (every failure raises)
+    return result
+
+
+def _wifi_activate_blocking(request: WifiActivateRequest) -> dict:
     if _is_sim():
         raise HTTPException(status_code=501, detail="WiFi control not available in simulation mode")
     try:
@@ -686,7 +779,6 @@ async def wifi_activate(request: WifiActivateRequest):
                 # Stored secret missing/invalid — ask UI to fall back to password prompt.
                 raise HTTPException(status_code=401, detail="Saved credentials invalid; password required")
             raise HTTPException(status_code=400, detail=err or "Activate failed")
-        _bump_network()
         return {"success": True, "message": f"Activated {request.name}"}
     except subprocess.TimeoutExpired:
         raise HTTPException(status_code=408, detail="Activate timeout")
@@ -736,19 +828,20 @@ async def _build_snapshot() -> dict:
 
     snap: dict = {}
     try:
-        snap["info"] = _dump(await _asyncio.to_thread(_run_coro, network_info))
+        # the blocking bodies in their own threads, as before (not queued behind a scan)
+        snap["info"] = _dump(await _asyncio.to_thread(_network_info_blocking))
     except Exception as e:
         snap["info"] = {"error": str(e)}
     try:
-        snap["internet"] = await _asyncio.to_thread(_run_coro, internet_status)
+        snap["internet"] = await _asyncio.to_thread(_internet_status_blocking)
     except Exception as e:
         snap["internet"] = {"error": str(e)}
     try:
-        snap["ap"] = await _asyncio.to_thread(_run_coro, ap_info)
+        snap["ap"] = await _asyncio.to_thread(_ap_info_blocking)
     except Exception as e:
         snap["ap"] = {"error": str(e)}
     try:
-        saved = await _asyncio.to_thread(_run_coro, wifi_saved_list)
+        saved = await _asyncio.to_thread(_wifi_saved_list_blocking)
         snap["saved"] = [_dump(s) for s in saved]
     except Exception as e:
         snap["saved"] = []

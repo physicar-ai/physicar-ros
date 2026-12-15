@@ -22,6 +22,8 @@ Mapping keys (see physicar_interfaces/srv/SetJoyMapping.srv):
     float deadzone | rate
     bool  invert_speed | invert_steering | invert_pan | invert_tilt
 
+Numbers must be finite; int keys are >= -1, float keys >= 0 (as the teleop
+node requires) — anything else is refused with 400.
 Every int key accepts -1 = none. With deadman_button / camera_assist_button
 = -1 the joystick takes the drive / the camera only while the matching stick
 is moved (or the e-stop / recenter button is held) and yields 0.3 s after the
@@ -29,6 +31,7 @@ last input; -1 on estop_button / center_camera_button binds nothing.
 """
 
 import json
+import math
 import os
 import subprocess
 import asyncio
@@ -313,6 +316,26 @@ _ALL_KEYS = _INT_KEYS | _FLOAT_KEYS | _BOOL_KEYS
 MAPPING_FILE = '/opt/physicar/userdata/joy_mapping.json'
 
 
+def _checked(key: str, value: Any) -> Any:
+    """A mapping value as the teleop node takes it (its coerce(): int keys
+    >= -1, float keys >= 0), and finite: NaN passes the node's `< 0` test and
+    would become a limit or a deadzone. Raises ValueError (→ 400)."""
+    if key in _BOOL_KEYS:
+        return value
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise ValueError(f"{key} must be a number")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{key} must be a finite number")
+    if key in _INT_KEYS:
+        if number < -1:
+            raise ValueError(f"{key} must be >= -1")
+        return int(number)
+    if number < 0:
+        raise ValueError(f"{key} must be >= 0")
+    return number
+
+
 class JoyMappingUpdateRequest(BaseModel):
     """Request body for POST /joy/mapping.
 
@@ -382,6 +405,9 @@ async def set_joy_mapping(req: JoyMappingUpdateRequest):
                     status_code=400,
                     detail=f"Unknown mapping keys: {sorted(unknown)}",
                 )
+            for k, v in req.mapping.items():
+                if k not in _BOOL_KEYS:
+                    _checked(k, v)   # numbers stay as sent; only refused here
             result = await bridge.set_joy_mapping(
                 mapping_json=json.dumps(req.mapping),
                 save=req.save,
@@ -401,9 +427,10 @@ async def set_joy_mapping(req: JoyMappingUpdateRequest):
 
         kwargs: Dict[str, Any] = {'key': req.key, 'save': req.save}
         if req.key in _INT_KEYS:
+            _checked(req.key, req.value)
             kwargs['int_value'] = int(req.value)
         elif req.key in _FLOAT_KEYS:
-            kwargs['float_value'] = float(req.value)
+            kwargs['float_value'] = _checked(req.key, req.value)
         else:  # bool
             kwargs['bool_value'] = bool(req.value)
 

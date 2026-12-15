@@ -473,6 +473,14 @@ private:
       if (drive_engaged_ || camera_engaged_) {
         RCLCPP_WARN(get_logger(), "/joy stale > 0.5s — releasing drive/camera engagement");
       }
+      if (drive_engaged_) {
+        // Same as "Released" below: emit one zero, or the car keeps its last
+        // speed until the driver's command watchdog expires.
+        auto z = std_msgs::msg::Float64();
+        z.data = 0.0;
+        pub_speed_->publish(z);
+        pub_steer_->publish(z);
+      }
       drive_engaged_ = false;
       camera_engaged_ = false;
       publish_status();

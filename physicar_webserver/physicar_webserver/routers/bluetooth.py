@@ -334,7 +334,7 @@ async def pair(req: BtMacRequest):
                 info = await asyncio.to_thread(_device_info, mac)
             except Exception:
                 info = None
-            if info and (info.get("paired") or info.get("connected")):
+            if info and (info.paired or info.connected):
                 success = True
                 break
 

@@ -43,6 +43,12 @@
 </div>
 <script>
   var next = new URLSearchParams(location.search).get('next') || '/';
+  // Only a page of this site: resolved the way the browser will follow it
+  // ("//host", "/\host", "javascript:" … all leave the origin → '/').
+  try {
+    var nu = new URL(next, location.href);
+    next = nu.origin === location.origin ? nu.pathname + nu.search + nu.hash : '/';
+  } catch (e) { next = '/'; }
   var errEl = document.getElementById('err');
   function showErr(msg) {
     errEl.textContent = msg;
@@ -60,7 +66,9 @@
       if (r.ok) token = (await r.text()).trim();
     } catch (e) {}
     if (!token) { showErr('Cannot reach server'); return; }
-    document.cookie = 'physicar_auth=' + pw + '.' + token + '; path=/; max-age=86400; samesite=lax';
+    // encoded: a ';' or ',' in the password would end the cookie value (nginx's
+    // session map holds the same encoding, physicar.sh uri_component)
+    document.cookie = 'physicar_auth=' + encodeURIComponent(pw) + '.' + token + '; path=/; max-age=86400; samesite=lax';
     // Ask nginx whether it accepts the cookie, so "Wrong password" can be
     // shown inline. /auth/check is answered by nginx alone (204 accepted,
     // 401 rejected; an older config redirects to /login), so the answer

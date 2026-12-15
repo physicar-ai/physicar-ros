@@ -27,7 +27,8 @@ router = APIRouter(prefix="/calibration", tags=["calibration"])
 
 class CalibrationValueRequest(BaseModel):
     """Calibration value request for center offset."""
-    value: float = Field(..., description="Center offset value (degrees)")
+    value: float = Field(..., allow_inf_nan=False,
+                         description="Center offset value (degrees)")
     save: bool = Field(default=True, description="Save to calibration file")
 
 

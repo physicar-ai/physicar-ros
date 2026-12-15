@@ -127,6 +127,21 @@ sudo mkdir -p "$PHYSICAR_DIR" "$PHYSICAR_WS/src"
 sudo mkdir -p /var/lib/physicar /run/physicar
 sudo chown -R physicar:physicar "$PHYSICAR_WS" /run/physicar
 
+# ────────────────── SSH host keys ──────────────────
+# An SD image made with deploy/create-real-image.sh carries none: each kit makes
+# its own here (sshd cannot start without them; Ubuntu's sshd-keygen.service
+# only runs on systemd's first boot). A robot that has keys skips this.
+if ! ls /etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
+  echo "[physicar] no SSH host keys — generating this kit's own"
+  sudo ssh-keygen -A
+  sudo systemctl reset-failed ssh.service ssh.socket 2>/dev/null || true
+  if systemctl is-enabled --quiet ssh.socket 2>/dev/null; then
+    sudo systemctl restart ssh.socket 2>/dev/null || true
+  else
+    sudo systemctl restart ssh.service 2>/dev/null || true
+  fi
+fi
+
 # ────────────────── Hostname/Password Setup ──────────────────
 
 SERIAL=$(tr -d '\0' </sys/firmware/devicetree/base/serial-number 2>/dev/null || echo "unknown")
@@ -434,10 +449,13 @@ done
   # ── 6. Hotspot NM keyfile (bypasses netplan passthrough) ──
   _HOTSPOT_FILE="/etc/NetworkManager/system-connections/physicar-hotspot.nmconnection"
   _need_write=1
+  # The keyfile is a GLib key file: '\' starts an escape there, so the password
+  # is written with '\' doubled (it holds no whitespace: read with tr -d above).
+  _PSK_KF="${PASSWORD//\\/\\\\}"
 
   if [ -f "$_HOTSPOT_FILE" ]; then
     _file_ssid=$(sudo grep -m1 '^ssid=' "$_HOTSPOT_FILE" 2>/dev/null | cut -d= -f2)
-    _file_psk=$(sudo grep -m1 '^psk=' "$_HOTSPOT_FILE" 2>/dev/null | cut -d= -f2)
+    _file_psk=$(sudo grep -m1 '^psk=' "$_HOTSPOT_FILE" 2>/dev/null | cut -d= -f2-)   # the password may hold '='
     _file_iface=$(sudo grep -m1 '^interface-name=' "$_HOTSPOT_FILE" 2>/dev/null | cut -d= -f2)
     # Channel must match this boot's survey too — without this, the channel
     # picked at FIRST boot is pinned forever and every later (better) pick
@@ -445,7 +463,7 @@ done
     # on one channel for life. Empty on the shared-phy branch (follows STA).
     _file_channel=$(sudo grep -m1 '^channel=' "$_HOTSPOT_FILE" 2>/dev/null | cut -d= -f2)
     _want_channel="${_ap_channel_kf#channel=}"
-    if [ "$_file_ssid" = "$REAL_HOSTNAME" ] && [ "$_file_psk" = "$PASSWORD" ] \
+    if [ "$_file_ssid" = "$REAL_HOSTNAME" ] && [ "$_file_psk" = "$_PSK_KF" ] \
        && [ "$_file_iface" = "$_AP_IFACE" ] \
        && [ "$_file_channel" = "$_want_channel" ] \
        && sudo grep -q '^wps-method=1' "$_HOTSPOT_FILE" 2>/dev/null; then
@@ -482,7 +500,7 @@ pmf=1
 # Disable WPS advertisement — Windows otherwise prompts for a router PIN
 # instead of the passphrase when connecting to the hotspot.
 wps-method=1
-psk=${PASSWORD}
+psk=${_PSK_KF}
 
 [ipv4]
 method=shared
@@ -760,8 +778,37 @@ fi
 echo "$BOOT_TOKEN" | sudo tee /etc/nginx/html/boot_token > /dev/null
 sudo chmod 644 /etc/nginx/html/boot_token
 
-nginx_escape() {
-  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+# A map key that matches exactly this string and nothing else: an anchored,
+# case-sensitive regex ("~^...$"). A plain key would be matched ignoring case,
+# read as a regex when it starts with "~", lose a leading "\" and collide with
+# map's own words (default, hostnames, include, volatile). Every character but
+# a letter or digit is escaped for PCRE ("\x" is that character), and that
+# backslash once more for nginx's quoted string, where '\' '"' "'" also need one.
+nginx_exact_key() {
+  local LC_ALL=C s="$1" out="" c i
+  for (( i=0; i<${#s}; i++ )); do
+    c="${s:i:1}"
+    case "$c" in
+      [A-Za-z0-9]) out+="$c" ;;
+      \\|\"|\') out+="\\\\\\$c" ;;
+      *) out+="\\\\$c" ;;
+    esac
+  done
+  printf '"~^%s$"' "$out"
+}
+
+# JavaScript's encodeURIComponent for printable ASCII: static/login.html stores
+# the password that way in the cookie (a raw ';' would end the cookie value).
+uri_component() {
+  local LC_ALL=C s="$1" out="" c i
+  for (( i=0; i<${#s}; i++ )); do
+    c="${s:i:1}"
+    case "$c" in
+      [A-Za-z0-9_.!~*\'\(\)-]) out+="$c" ;;
+      *) printf -v c '%%%02X' "'$c"; out+="$c" ;;
+    esac
+  done
+  printf '%s' "$out"
 }
 
 publish_nginx_map() {
@@ -780,9 +827,9 @@ publish_nginx_map() {
   return 0
 }
 
-PW_ESC=$(nginx_escape "$PASSWORD")
-publish_nginx_map /etc/nginx/conf.d/physicar_password.map "\"${PW_ESC}\" 1;" || true
-publish_nginx_map /etc/nginx/conf.d/physicar_session.map  "\"${PW_ESC}.${BOOT_TOKEN}\" 1;" || true
+publish_nginx_map /etc/nginx/conf.d/physicar_password.map "$(nginx_exact_key "$PASSWORD") 1;" || true
+publish_nginx_map /etc/nginx/conf.d/physicar_session.map \
+  "$(nginx_exact_key "$(uri_component "$PASSWORD").${BOOT_TOKEN}") 1;" || true
 publish_nginx_map /etc/nginx/conf.d/physicar_boot.map     "\"${BOOT_TOKEN}\" 1;" || true
 sudo nginx -s reload 2>/dev/null || true
 
@@ -901,11 +948,84 @@ fetch_cert_once() {
   return 0
 }
 
+# A certificate handed over by a browser (POST /network/cert-offer,
+# physicar_webserver/cert_offer.py). A browser that visited physicar.ai while
+# online carries the current certificate in cookies and offers it on the
+# robot's own Wi-Fi, where neither the robot nor the laptop has internet. The
+# web server only rebuilds the two files from the cookies; whether they are
+# installed is decided here, on private copies, and an accepted certificate
+# goes through le_install_new like a downloaded one:
+#   - its chain leads to a root of the system trust store, for a server, for
+#     real.physicar.ai. The dates are left out of that check (the clock of an
+#     offline robot is behind); "already expired by this robot's clock" still
+#     refuses, as it does for a download;
+#   - it expires later than the certificate the robot has (the self-signed
+#     stand-in counts as none);
+#   - the key belongs to it.
+# Otherwise nothing changes. The verdict (one word) goes back to the web server.
+OFFER_DIR="/run/physicar/cert-offer"
+
+offered_cert_verdict() {
+  local new_crt="${LE_CRT}.new" new_key="${LE_KEY}.new" new_end cur_end fp
+  sudo openssl verify -no_check_time -purpose sslserver -verify_hostname real.physicar.ai \
+      -untrusted "$new_crt" "$new_crt" >/dev/null 2>&1 || { echo untrusted; return; }
+  sudo openssl x509 -in "$new_crt" -noout -checkend 0 >/dev/null 2>&1 || { echo expired; return; }
+  # Both dates are printed as "YYYY-MM-DD HH:MM:SSZ": comparing the text compares the time.
+  new_end=$(sudo openssl x509 -in "$new_crt" -noout -enddate -dateopt iso_8601 2>/dev/null | sed 's/^.*=//')
+  [ -n "$new_end" ] || { echo untrusted; return; }
+  if [ -f "$LE_CRT" ] && ! sudo cmp -s "$SS_CRT" "$LE_CRT" 2>/dev/null; then
+    cur_end=$(sudo openssl x509 -in "$LE_CRT" -noout -enddate -dateopt iso_8601 2>/dev/null | sed 's/^.*=//')
+    if [ -n "$cur_end" ] && ! [[ "$new_end" > "$cur_end" ]]; then echo not_newer; return; fi
+  fi
+  fp=$(sudo openssl x509 -in "$new_crt" -noout -fingerprint -sha256 2>/dev/null | sed 's/^.*=//' | tr 'A-F' 'a-f')
+  # Keep the pair in use: it comes back if nginx does not take the new one.
+  if ! { sudo cp -p "$LE_CRT" "${LE_CRT}.old" && sudo cp -p "$LE_KEY" "${LE_KEY}.old"; } 2>/dev/null; then
+    sudo rm -f "${LE_CRT}.old" "${LE_KEY}.old"
+  fi
+  if ! le_install_new "$new_crt" "$new_key" "sha256:$fp"; then
+    sudo rm -f "${LE_CRT}.old" "${LE_KEY}.old"; echo key_mismatch; return
+  fi
+  if ! sudo nginx -t >/dev/null 2>&1; then
+    if sudo test -f "${LE_CRT}.old"; then
+      sudo mv "${LE_CRT}.old" "$LE_CRT"; sudo mv "${LE_KEY}.old" "$LE_KEY"
+    fi
+    sudo rm -f "$LE_FP_FILE"
+    echo nginx; return
+  fi
+  sudo rm -f "${LE_CRT}.old" "${LE_KEY}.old"
+  sudo nginx -s reload >/dev/null 2>&1 || true
+  sudo touch "$LE_VALID_FLAG"
+  publish_cert_info || true
+  echo installed
+}
+
+install_offered_cert() {
+  local req="$OFFER_DIR/request" id verdict
+  [ -f "$req" ] || return 0
+  id=$(head -c 64 "$req" 2>/dev/null | tr -cd '0-9a-f')
+  # Private copies first: what is checked is what gets installed.
+  sudo rm -f "${LE_CRT}.new" "${LE_KEY}.new"
+  if sudo cp "$OFFER_DIR/fullchain.pem" "${LE_CRT}.new" 2>/dev/null \
+     && sudo cp "$OFFER_DIR/privkey.pem" "${LE_KEY}.new" 2>/dev/null \
+     && sudo chmod 600 "${LE_KEY}.new"; then
+    verdict=$(offered_cert_verdict | tail -n 1)
+  else
+    verdict="missing"
+  fi
+  sudo rm -f "${LE_CRT}.new" "${LE_KEY}.new"
+  rm -f "$req" "$OFFER_DIR/fullchain.pem" "$OFFER_DIR/privkey.pem"
+  printf '%s %s\n' "$id" "${verdict:-missing}" > "$OFFER_DIR/result.tmp" 2>/dev/null \
+    && mv "$OFFER_DIR/result.tmp" "$OFFER_DIR/result"
+  return 0
+}
+
 # Fetch shortly after boot and at once when the network changes (USR1 from the
 # NetworkManager dispatcher, /network/cert-refresh). A failed try is repeated
 # soon (5 s, doubling up to 3 min): on a robot that was off for a long time the
 # first try fails only because the clock has not been set yet. Once up to date,
-# look again every 6 hours.
+# look again every 6 hours. USR1 also announces a certificate offered by a
+# browser (/network/cert-offer): it is looked at before the download is tried,
+# and again after it in case it arrived meanwhile.
 (
   SLEEP_PID=""
   CERT_WAIT=5
@@ -913,6 +1033,7 @@ fetch_cert_once() {
   echo "$BASHPID" > /run/physicar/cert-fetcher.pid
   while true; do
     sleep "$CERT_WAIT" & SLEEP_PID=$!; wait "$SLEEP_PID" 2>/dev/null; SLEEP_PID=""
+    install_offered_cert
     if fetch_cert_once; then
       CERT_WAIT=21600
     elif [ "$CERT_WAIT" -lt 5 ] || [ "$CERT_WAIT" -gt 180 ]; then
@@ -920,6 +1041,7 @@ fetch_cert_once() {
     else
       CERT_WAIT=$(( CERT_WAIT * 2 )); [ "$CERT_WAIT" -gt 180 ] && CERT_WAIT=180
     fi
+    install_offered_cert
   done
 ) &
 
@@ -1466,7 +1588,9 @@ do_build() {
     # rebuild self-heals at the next boot instead of crash-looping on
     # imports of not-yet-installed modules (real incident 2026-09-05).
     if [ $exit_code -eq 0 ]; then
+        sync   # the build first: a stamp on disk without it would hide a truncated install
         git -C "$PHYSICAR_ROS_DIR" rev-parse HEAD > "$PHYSICAR_WS/install/.physicar-head" 2>/dev/null || true
+        sync
     fi
 
     source "$PHYSICAR_WS/install/setup.bash"

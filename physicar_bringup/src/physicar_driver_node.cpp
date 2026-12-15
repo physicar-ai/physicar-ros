@@ -38,7 +38,6 @@
 #include "geometry_msgs/msg/twist.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "std_msgs/msg/float64.hpp"
-#include "std_msgs/msg/float64_multi_array.hpp"
 #include "std_srvs/srv/trigger.hpp"
 
 // Custom interfaces (optional — HAS_CUSTOM_INTERFACES defined by CMake)
@@ -51,6 +50,8 @@
 #else
   #define HAS_TELEOP_STATUS 0
 #endif
+
+#include "drive_safety.hpp"
 
 using namespace std::chrono_literals;
 using std::placeholders::_1;
@@ -208,6 +209,15 @@ private:
       uint8_t b;
       if (!read_byte(b)) {
         if (!connected_) break;  // fd closed during disconnect
+        if (rx_lost_) {
+          // The board is gone (USB drop, brown-out): read() fails at once from now
+          // on. Report it as disconnected instead of spinning here while /imu and
+          // /battery_state keep republishing the last values.
+          fprintf(stderr, "[serial-rx] read failed (%s) - expansion board lost\n",
+                  rx_lost_errno_ ? std::strerror(rx_lost_errno_) : "end of file");
+          connected_ = false;
+          break;
+        }
         continue;
       }
       total_bytes++;
@@ -229,7 +239,7 @@ private:
         total_bytes += 2;
 
         int data_len = ext_len - 2;
-        if (data_len < 0 || data_len > 64) continue;
+        if (!drive_safety::rx_payload_len_ok(data_len)) continue;
 
         std::vector<uint8_t> data(data_len);
         bool ok = true;
@@ -264,7 +274,13 @@ private:
 
   bool read_byte(uint8_t & out) {
     ssize_t n = ::read(fd_, &out, 1);
-    return n == 1;
+    if (n == 1) return true;
+    int err = errno;
+    if (drive_safety::classify_read(n, err) == drive_safety::ReadResult::LOST) {
+      rx_lost_ = true;
+      rx_lost_errno_ = (n < 0) ? err : 0;
+    }
+    return false;
   }
 
   static int16_t unpack_i16(const uint8_t * p) {
@@ -318,6 +334,8 @@ private:
   std::string port_;
   int fd_ = -1;
   std::atomic<bool> connected_{false};
+  bool rx_lost_ = false;     // receive thread only: read() says the device is gone
+  int rx_lost_errno_ = 0;
   std::thread rx_thread_;
   mutable std::mutex data_mutex_;
   std::mutex tx_mutex_;
@@ -369,6 +387,11 @@ public:
   }
 
   bool is_connected() const { return connected_; }
+
+  // duty_cycle file of the throttle (channel 1), for the crash handler.
+  static std::string throttle_duty_path() {
+    return pwm_path(kChannelMap.at(1), "duty_cycle");
+  }
 
   bool set_servo(int channel, double angle) {
     auto it = kChannelMap.find(channel);
@@ -494,6 +517,7 @@ public:
     if (inverted[ch]) angle = 180.0 - angle;
     angle = limits[ch].clamp(angle);
     angle += trim[ch];
+    if (!std::isfinite(angle)) return false;  // NaN passes the clamp; never cast it to a duty
     if (drive_board && (ch == CH_THROTTLE || ch == CH_STEERING))
       return drive_board->set_servo(ch, angle);
     return board ? board->set_pwm_servo(ch, static_cast<int>(std::round(angle))) : false;
@@ -509,6 +533,8 @@ public:
   }
 
   bool set_throttle_speed(double speed, double voltage = 7.4) {
+    // A non-finite speed, voltage or gain would be cast to an undefined duty: neutral.
+    if (!drive_safety::all_finite(speed, voltage, speed_gain)) speed = 0.0;
     if (std::abs(speed) < 0.001) {
       if (drive_board)
         return drive_board->set_duty_ns(CH_THROTTLE, ESC_CENTER_NS);
@@ -550,6 +576,9 @@ public:
 // ═══════════════════════════════════════════════════════════
 
 struct CalibrationData {
+  // Allowed speed gain. A stored value outside it is clamped into it on load.
+  static constexpr double MIN_SPEED_GAIN = 0.5, MAX_SPEED_GAIN = 2.0;
+
   double steering_center = 0, pan_center = 0, tilt_center = 0;
   bool reverse_direction = false;
   double speed_gain = 1.0;
@@ -609,14 +638,16 @@ struct CalibrationData {
       return def;
     };
 
-    cal.steering_center = std::clamp(get_double("steering_center", 0.0), -30.0, 30.0);
-    cal.pan_center = std::clamp(get_double("pan_center", 0.0), -30.0, 30.0);
-    cal.tilt_center = std::clamp(get_double("tilt_center", 0.0), -30.0, 30.0);
+    // finite_or: std::stod reads "nan"/"inf", and NaN passes std::clamp
+    using drive_safety::finite_or;
+    cal.steering_center = std::clamp(finite_or(get_double("steering_center", 0.0), 0.0), -30.0, 30.0);
+    cal.pan_center = std::clamp(finite_or(get_double("pan_center", 0.0), 0.0), -30.0, 30.0);
+    cal.tilt_center = std::clamp(finite_or(get_double("tilt_center", 0.0), 0.0), -30.0, 30.0);
     cal.reverse_direction = get_bool("reverse_direction", false);
     // Support both "speed_gain" and legacy "esc_gain"
     double sg = get_double("speed_gain", -1);
     if (sg < 0) sg = get_double("esc_gain", 1.0);
-    cal.speed_gain = std::clamp(sg, 0.1, 5.0);
+    cal.speed_gain = std::clamp(finite_or(sg, 1.0), MIN_SPEED_GAIN, MAX_SPEED_GAIN);
     cal.source = "json_file";
     cal.is_saved = true;
     return cal;
@@ -657,6 +688,8 @@ public:
   static constexpr double FEEDBACK_MAX_ADJUST  = 0.5;
   static constexpr double SPEED_DEADZONE       = 0.01;
   static constexpr double BRAKE_SPEED          = 0.3;
+  static constexpr double DEFAULT_CMD_TIMEOUT   = 1.0;
+  static constexpr double DEFAULT_BRAKE_TIMEOUT = 3.0;
 
   PhysicarDriverNode() : Node("physicar_driver") {
     // Parameters
@@ -671,7 +704,8 @@ public:
     declare_parameter("tilt_center", 0.0);
     declare_parameter("reverse_direction", false);
     declare_parameter("speed_gain", 1.0);
-    declare_parameter("cmd_timeout", 1.0);   // drive-command validity window (s) — auto-stop past it, 0=off
+    declare_parameter("cmd_timeout", DEFAULT_CMD_TIMEOUT);   // drive-command validity window (s) — auto-stop past it, 0=off
+    declare_parameter("brake_timeout", DEFAULT_BRAKE_TIMEOUT);   // longest active brake after a stop (s) — neutral past it
     declare_parameter("wheel_radius", 0.0375);
     declare_parameter("wheelbase", 0.18);
     declare_parameter("track_width", 0.16);
@@ -685,7 +719,12 @@ public:
     wheelbase_ = get_parameter("wheelbase").as_double();
     track_width_ = get_parameter("track_width").as_double();
     calibration_file_ = get_parameter("calibration_file").as_string();
-    cmd_timeout_ = get_parameter("cmd_timeout").as_double();
+    // A NaN or negative timeout would switch its watchdog off: use the default instead
+    // (cmd_timeout 0 = off stays; brake_timeout 0 = no active brake).
+    cmd_timeout_ = drive_safety::timeout_or(
+      get_parameter("cmd_timeout").as_double(), DEFAULT_CMD_TIMEOUT);
+    brake_timeout_ = drive_safety::timeout_or(
+      get_parameter("brake_timeout").as_double(), DEFAULT_BRAKE_TIMEOUT);
 
     // Hardware init
     board_.reset(new RosmasterBoard(serial_port));
@@ -695,15 +734,22 @@ public:
     // Load calibration
     load_and_apply_calibration();
 
-    // Connect boards
+    // Connect boards. The PWM board first: connecting writes neutral, and a driver
+    // respawned after a crash must take the old throttle off before anything waits
+    // (the serial connect sleeps 500 ms).
+    bool gpio_ok = gpio_board_.connect(get_logger());
+    if (!gpio_ok)
+      RCLCPP_ERROR(get_logger(), "Failed to connect GPIO PWM board");
+    else if (!drive_safety::arm_crash_neutral(
+               GpioPwmBoard::throttle_duty_path().c_str(), ServoController::ESC_CENTER_NS))
+      RCLCPP_WARN(get_logger(), "Crash handler not armed: cannot open the throttle duty file");
+
     if (!board_->connect())
       RCLCPP_ERROR(get_logger(), "Failed to connect expansion board on %s", serial_port.c_str());
     else
       RCLCPP_INFO(get_logger(), "Connected to expansion board on %s", serial_port.c_str());
 
-    if (!gpio_board_.connect(get_logger()))
-      RCLCPP_ERROR(get_logger(), "Failed to connect GPIO PWM board");
-    else
+    if (gpio_ok)
       initialize_esc();
 
     // QoS
@@ -743,13 +789,6 @@ public:
       [this](std_msgs::msg::Float64::ConstSharedPtr m) { apply_pan(m->data); }));
     subs_.push_back(create_subscription<std_msgs::msg::Float64>("/teleop/camera/tilt", qos,
       [this](std_msgs::msg::Float64::ConstSharedPtr m) { apply_tilt(m->data); }));
-    subs_.push_back(create_subscription<std_msgs::msg::Float64MultiArray>("/servo/commands", qos,
-      [this](std_msgs::msg::Float64MultiArray::ConstSharedPtr m) {
-        if (m->data.size() >= 2) {
-          int ch = static_cast<int>(m->data[0]);
-          if (ch >= 1 && ch <= 4) board_->set_pwm_servo(ch, static_cast<int>(std::round(m->data[1])));
-        }
-      }));
     subs_.push_back(create_subscription<nav_msgs::msg::Odometry>("/odom", qos,
       std::bind(&PhysicarDriverNode::odom_callback, this, _1)));
 
@@ -791,16 +830,17 @@ public:
     // Drive-command watchdog — if the last speed command (all sources: /speed, /teleop/speed,
     // /cmd_vel converge into set_speed) has not been refreshed within cmd_timeout, auto-stop.
     // Blocks the car from coasting at its last speed when the publisher dies. Steering/camera stay (not dangerous).
-    if (cmd_timeout_ > 0.0) {
-      cmd_watchdog_timer_ = create_timer(0.1, [this]() {
-        if (std::abs(target_speed_) >= SPEED_DEADZONE &&
-            (steady_now() - last_drive_cmd_time_) > cmd_timeout_) {
-          RCLCPP_WARN(get_logger(),
-            "drive command stale (>%.1fs) - auto stop", cmd_timeout_);
-          set_speed(0.0);
-        }
-      });
-    }
+    // The timer always runs: it also ends an active brake that odometry no longer ends (check_brake).
+    cmd_watchdog_timer_ = create_timer(0.1, [this]() {
+      if (cmd_timeout_ > 0.0 &&
+          std::abs(target_speed_) >= SPEED_DEADZONE &&
+          (steady_now() - last_drive_cmd_time_) > cmd_timeout_) {
+        RCLCPP_WARN(get_logger(),
+          "drive command stale (>%.1fs) - auto stop", cmd_timeout_);
+        set_speed(0.0);
+      }
+      check_brake();
+    });
 
     RCLCPP_INFO(get_logger(), "PhysiCar Driver Node started");
   }
@@ -865,27 +905,57 @@ private:
   // ── Speed / Steering ──
 
   void set_speed(double speed_mps) {
-    speed_mps = std::clamp(speed_mps, -MAX_SPEED, MAX_SPEED);
-    last_drive_cmd_time_ = steady_now();   // watchdog reset (including 0 commands — harmless)
+    // A non-finite value (NaN passes std::clamp, inf clamps to full speed) is a stop,
+    // and it does not count as a command for the watchdog.
+    const auto cmd = drive_safety::sanitize_speed(speed_mps, MAX_SPEED);
+    speed_mps = cmd.speed;
+    const double now_t = steady_now();
+    if (cmd.valid)
+      last_drive_cmd_time_ = now_t;   // watchdog reset (including 0 commands — harmless)
     target_speed_ = speed_mps;
     current_throttle_ = speed_mps;
 
     if (std::abs(speed_mps) < SPEED_DEADZONE) {
-      bool stale = (steady_now() - actual_speed_time_) > FEEDBACK_TIMEOUT;
-      if (stale || std::abs(actual_speed_) <= BRAKE_SPEED) {
+      if (drive_safety::stop_action(now_t, actual_speed_time_, actual_speed_, brake_timed_out_,
+                                    FEEDBACK_TIMEOUT, BRAKE_SPEED) == drive_safety::StopAction::NEUTRAL) {
         servo_.set_throttle_speed(0.0);
         speed_adjust_ = 0;
         brake_active_ = false;
       } else {
+        if (!brake_active_) {
+          // The brake starts here, not at the next /odom: a stop must take the drive
+          // throttle off even if no odometry message ever comes again.
+          brake_start_time_ = now_t;
+          servo_.set_throttle_speed(
+            drive_safety::brake_command(actual_speed_, BRAKE_SPEED), current_voltage_);
+        }
         brake_active_ = true;
       }
     } else {
       brake_active_ = false;
+      brake_timed_out_ = false;
       servo_.set_throttle_speed(get_adjusted_speed(), current_voltage_);
     }
   }
 
+  // Runs in the 0.1 s watchdog timer. An active brake holds a throttle that only
+  // /odom ends (odom_callback); end it here when /odom has gone silent or keeps
+  // reporting motion past brake_timeout.
+  void check_brake() {
+    if (!brake_active_) return;
+    const auto end = drive_safety::brake_end(
+      steady_now(), actual_speed_time_, brake_start_time_, FEEDBACK_TIMEOUT, brake_timeout_);
+    if (end == drive_safety::BrakeEnd::NONE) return;
+    servo_.set_throttle_speed(0.0);
+    speed_adjust_ = 0;
+    brake_active_ = false;
+    brake_timed_out_ = (end == drive_safety::BrakeEnd::TIMED_OUT);
+    RCLCPP_WARN(get_logger(), "brake ended without odometry confirming the stop (%s) - neutral",
+      brake_timed_out_ ? "time limit" : "odometry stale");
+  }
+
   void set_steering_rad(double rad) {
+    if (!std::isfinite(rad)) return;   // not a command: keep the last angle
     double deg = rad * 180.0 / M_PI;
     deg = std::clamp(deg, -MAX_STEERING, MAX_STEERING);
     current_steering_ = deg * M_PI / 180.0;
@@ -905,6 +975,9 @@ private:
   void odom_callback(nav_msgs::msg::Odometry::ConstSharedPtr msg) {
     double now_t = steady_now();
     double actual = msg->twist.twist.linear.x;
+    // A non-finite speed is no odometry: it must not count as fresh feedback
+    // (the feedback then ages out through FEEDBACK_TIMEOUT like a silent /odom).
+    if (!std::isfinite(actual)) return;
     double dt = (prev_odom_time_ > 0) ? (now_t - prev_odom_time_) : 0.0;
     double accel = (dt > 0.001) ? (actual - prev_actual_speed_) / dt : 0.0;
 
@@ -920,7 +993,8 @@ private:
         speed_adjust_ = 0;
         brake_active_ = false;
       } else {
-        servo_.set_throttle_speed(-std::copysign(BRAKE_SPEED, actual), current_voltage_);
+        servo_.set_throttle_speed(
+          drive_safety::brake_command(actual, BRAKE_SPEED), current_voltage_);
       }
       return;
     }
@@ -937,6 +1011,12 @@ private:
     if (drive_engaged()) return;
     double vx = msg->linear.x;
     double wz = msg->angular.z;
+    if (!drive_safety::all_finite(vx, wz)) {
+      // Not a command: stop (set_speed treats NaN as a stop that does not refresh
+      // the watchdog) and leave the steering where it is.
+      set_speed(std::nan(""));
+      return;
+    }
     double steer_deg;
     if (std::abs(vx) > 0.01) {
       steer_deg = std::atan(wz * wheelbase_ / vx) * 180.0 / M_PI;
@@ -952,6 +1032,7 @@ private:
   // ── Camera ──
 
   void apply_pan(double rad) {
+    if (!std::isfinite(rad)) return;   // not a command: keep the last angle
     double deg = std::clamp(rad * 180.0 / M_PI, -MAX_PAN, MAX_PAN);
     double norm = (MAX_PAN > 0) ? deg / MAX_PAN : 0.0;
     current_pan_ = deg * M_PI / 180.0;
@@ -960,6 +1041,7 @@ private:
   }
 
   void apply_tilt(double rad) {
+    if (!std::isfinite(rad)) return;   // not a command: keep the last angle
     double deg = std::clamp(rad * 180.0 / M_PI, -MAX_TILT, MAX_TILT);
     double norm = (MAX_TILT > 0) ? deg / MAX_TILT : 0.0;
     current_tilt_ = deg * M_PI / 180.0;
@@ -979,7 +1061,9 @@ private:
       cal_.pan_center = get_parameter("pan_center").as_double();
       cal_.tilt_center = get_parameter("tilt_center").as_double();
       cal_.reverse_direction = get_parameter("reverse_direction").as_bool();
-      cal_.speed_gain = get_parameter("speed_gain").as_double();
+      cal_.speed_gain = std::clamp(
+        drive_safety::finite_or(get_parameter("speed_gain").as_double(), 1.0),
+        CalibrationData::MIN_SPEED_GAIN, CalibrationData::MAX_SPEED_GAIN);
       cal_.source = "yaml_params";
       RCLCPP_INFO(get_logger(), "Using ROS parameters for calibration");
     }
@@ -1079,9 +1163,9 @@ private:
       resp->message = "max_speed is a hardware constant";
     } else if (channel == "speed_gain") {
       double g = req->max_value;
-      if (g < 0.1 || g > 5.0) {
+      if (!(g >= CalibrationData::MIN_SPEED_GAIN && g <= CalibrationData::MAX_SPEED_GAIN)) {   // NaN is out of range too
         resp->success = false;
-        resp->message = "speed_gain out of range [0.1, 5.0]";
+        resp->message = "speed_gain out of range [0.5, 2.0]";
         resp->current_calibration_json = cal_.to_json();
         return;
       }
@@ -1307,6 +1391,8 @@ private:
   double actual_speed_time_ = 0, prev_actual_speed_ = 0, prev_odom_time_ = 0;
   double current_voltage_ = 7.4;
   bool brake_active_ = false;
+  double brake_start_time_ = 0.0;   // steady time the active brake began
+  bool brake_timed_out_ = false;    // last brake hit brake_timeout; cleared by the next drive command
 
   // Joint state
   double current_steering_ = 0, current_throttle_ = 0;
@@ -1331,7 +1417,8 @@ private:
   // Timers & subscriptions (prevent destruction — callback groups hold WeakPtr)
   rclcpp::TimerBase::SharedPtr imu_timer_, joint_timer_, battery_timer_;
   rclcpp::TimerBase::SharedPtr cmd_watchdog_timer_;
-  double cmd_timeout_ = 1.0;
+  double cmd_timeout_ = DEFAULT_CMD_TIMEOUT;
+  double brake_timeout_ = DEFAULT_BRAKE_TIMEOUT;
   double last_drive_cmd_time_ = 0.0;
   std::vector<rclcpp::SubscriptionBase::SharedPtr> subs_;
 };

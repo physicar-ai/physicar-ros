@@ -197,6 +197,43 @@ def _serialize(result):
 app = FastAPI(title="physicar_tools", docs_url=None, redoc_url=None)
 
 
+def _origin_allowed(scope):
+    """The web server's rule (physicar_webserver/main.py): a browser request
+    whose Origin names another host is refused. The callers here (the
+    extension host, pcwake, scripts) send no Origin; a page of another site
+    could still reach this loopback server through code-server's port proxy or
+    a browser running on the machine itself."""
+    from urllib.parse import urlsplit
+    headers = dict(scope.get("headers") or ())
+    origin = headers.get(b"origin")
+    if origin is None:
+        return True
+    try:
+        o = urlsplit(origin.decode("latin-1").strip())
+        origin_host = o.hostname if o.scheme in ("http", "https") else None
+        hosts = {urlsplit("//" + headers[h].decode("latin-1")
+                          .split(",")[0].strip()).hostname
+                 for h in (b"host", b"x-forwarded-host") if h in headers}
+    except ValueError:
+        return False
+    return bool(origin_host) and origin_host in hosts
+
+
+class _SameOrigin:
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not _origin_allowed(scope):
+            await JSONResponse({"detail": "Cross-origin request refused."},
+                               status_code=403)(scope, receive, send)
+            return
+        await self.inner(scope, receive, send)
+
+
+app.add_middleware(_SameOrigin)
+
+
 @app.get("/tools")
 def list_tools():
     _refresh()

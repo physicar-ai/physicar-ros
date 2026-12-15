@@ -7,13 +7,19 @@
 # so a networked boot comes up already on the latest version.
 #
 # Safety guarantees:
-#   - git diff --quiet: skip update if student has local modifications
+#   - checkout -f: an update overwrites local edits in the checkout (DEV=true in
+#     userdata/.env stops updates); git diff --quiet only confirms the checkout
 #   - exec re-launch: re-exec self after update to avoid running stale script
 #   - gc.auto=0: prevents git gc (interrupted gc = repo corruption risk)
 #   - timeout 30s: prevents hanging on bad network / DNS / no internet
 #   - Stale lock cleanup: auto-recover from power loss during git ops
 #   - Disk space check: skip update if disk is critically low
-#   - git fsck: detect and recover from repo corruption via re-clone
+#   - fetch with core.fsync=all; a failed fetch removes empty loose objects and
+#     refs (what a power cut leaves behind) and is retried once
+#   - an update counts as done only once it is BUILT: the marker (below) stays
+#     until then, every boot redoes the checkout and the build, and a build
+#     that fails returns to the revision the install was built from (the tag
+#     is skipped until a newer one appears)
 #   - pip install --timeout: prevent pip from hanging forever
 
 set -u
@@ -23,7 +29,11 @@ REPO_DIR="$SCRIPT_DIR"
 WORKSPACE_DIR="$(cd "$REPO_DIR/../.." && pwd)"  # /opt/physicar
 INTERVAL="${PHYSICAR_UPDATE_INTERVAL:-60}"  # default: 1 minute
 SIGNAL_FILE="/tmp/.physicar-update-ready"
-PENDING_UPDATE_FILE="/tmp/.physicar-update-pending"
+# "<target tag or rev> <fallback rev>": an update that is not built yet. On the
+# disk, not in /tmp (emptied at boot): it must outlive a power cut.
+PENDING_UPDATE_FILE="$WORKSPACE_DIR/.physicar-update-pending"
+# "<tag> <rev>" whose build failed here — not tried again until a newer tag
+SKIP_FILE="$WORKSPACE_DIR/.physicar-update-skip"
 PENDING_BUILD_FILE="/tmp/.physicar-build-pending"
 BUILD_LOCK_FILE="/tmp/.physicar-build.lock"
 REPO_REMOTE="https://github.com/physicar-ai/physicar-ros.git"
@@ -54,18 +64,29 @@ resolve_git_dir() {
 }
 
 # ── clean_stale_locks ────────────────────────────────────
-# Remove lock files older than 5 minutes (leftover from power loss / kill -9)
+# Remove lock files left by an interrupted git command (power loss / kill -9).
+# No git process running = no lock can be in use: every lock under .git goes,
+# whatever its age (a Pi without a clock battery starts in the past, so an old
+# lock can look minutes "younger" than now, or come from the future). While a
+# git process runs (a terminal, code-server's Git extension), only a lock
+# older than 5 minutes is taken as stale.
 clean_stale_locks() {
-    local git_dir="$1"
+    local git_dir="$1" lockfile age
+    if ! pgrep -x git >/dev/null 2>&1; then
+        while IFS= read -r lockfile; do
+            rm -f -- "$lockfile"
+            log "removed lock ${lockfile#"$git_dir"/} left by an interrupted git command"
+        done < <(find "$git_dir" -name '*.lock' -type f 2>/dev/null)
+        return 0
+    fi
     for lockfile in "$git_dir/index.lock" "$git_dir/HEAD.lock"; do
         if [[ -f "$lockfile" ]]; then
-            local age
             age=$(( $(date +%s) - $(stat -c %Y "$lockfile" 2>/dev/null || echo 0) ))
             if (( age > 300 )); then
                 rm -f "$lockfile"
                 log "removed stale lock $(basename "$lockfile") (age=${age}s)"
             else
-                log "lock file exists (age=${age}s), skipping"
+                log "lock file exists (age=${age}s) while git runs, skipping"
                 return 1
             fi
         fi
@@ -82,6 +103,25 @@ check_disk_space() {
         return 1
     fi
     return 0
+}
+
+# ── fetch_tags ───────────────────────────────────────────
+# git fsyncs pack files only by default: a power cut in the seconds after a
+# fetch can leave empty loose objects or refs, and every later fetch fails on
+# them. Fetch with core.fsync=all; when a fetch fails, remove empty loose
+# objects and empty ref files (never valid) and try once more.
+# usage: fetch_tags <timeout> [more fetch args]
+fetch_tags() {
+    local t="$1"; shift
+    timeout "$t" git -c gc.auto=0 -c core.fsync=all -C "$REPO_DIR" fetch --tags "$@" 2>/dev/null && return 0
+    local git_dir empties
+    git_dir=$(resolve_git_dir) || return 1
+    empties=$(find "$git_dir/objects" -path "$git_dir/objects/[0-9a-f][0-9a-f]/*" -type f -empty 2>/dev/null; \
+              find "$git_dir/refs" -type f -empty 2>/dev/null)
+    [[ -n "$empties" ]] || return 1
+    log "fetch failed; removing $(wc -l <<< "$empties") empty file(s) under .git/objects and .git/refs, retrying"
+    while IFS= read -r f; do rm -f -- "$f"; done <<< "$empties"
+    timeout "$t" git -c gc.auto=0 -c core.fsync=all -C "$REPO_DIR" fetch --tags "$@" 2>/dev/null
 }
 
 # ── reinit_repo ──────────────────────────────────────────
@@ -183,23 +223,39 @@ reclone_repo() {
     fi
 }
 
+# ── built_rev ────────────────────────────────────────────
+# The revision the current install was built from (its stamp), if it is a
+# commit of this repo; else HEAD. That is where a failed update returns to.
+built_rev() {
+    local rev
+    rev=$(cat "$WORKSPACE_DIR/install/.physicar-head" 2>/dev/null)
+    if [[ -n "$rev" ]] && git -C "$REPO_DIR" cat-file -e "$rev^{commit}" 2>/dev/null; then
+        echo "$rev"
+    else
+        git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null
+    fi
+}
+
 # ── force_checkout ───────────────────────────────────────
-# Checkout a tag and verify file consistency.
-# Writes a pending marker before checkout, removes it after.
-# Returns 0 on success.
+# Checkout a tag (or rev) and verify file consistency.
+# Writes the pending marker "<tag> <fallback>" before the checkout; it stays
+# until the update is built (boot mode below). Returns 0 on success.
 force_checkout() {
-    local tag="$1"
+    local tag="$1" fallback="${2:--}"
     local target_rev
     target_rev=$(git -C "$REPO_DIR" rev-parse "$tag^{}" 2>/dev/null) || return 1
+    # this run's update, also when the marker cannot be written or read back
+    UPD_TARGET="$tag"; UPD_FALLBACK="$fallback"
 
     # Mark intent before checkout (survives power loss)
-    echo "$tag" > "$PENDING_UPDATE_FILE"
+    echo "$tag $fallback" > "$PENDING_UPDATE_FILE"
     sync  # flush to disk
 
-    if ! git -c gc.auto=0 -c advice.detachedHead=false -C "$REPO_DIR" checkout -f "$tag" 2>/dev/null; then
+    if ! git -c gc.auto=0 -c core.fsync=all -c advice.detachedHead=false -C "$REPO_DIR" checkout -f "$tag" 2>/dev/null; then
         log "checkout -f failed for $tag"
         return 1
     fi
+    sync  # the new files, before anything is built from them
 
     # Verify: HEAD must match target
     local head_rev
@@ -215,8 +271,6 @@ force_checkout() {
         return 1
     fi
 
-    # Success — remove pending marker
-    rm -f "$PENDING_UPDATE_FILE"
     log "checkout $tag verified OK"
     return 0
 }
@@ -227,8 +281,8 @@ force_checkout() {
 # Resume by re-doing the checkout.
 resume_pending_update() {
     [[ -f "$PENDING_UPDATE_FILE" ]] || return 1
-    local pending_tag
-    pending_tag=$(cat "$PENDING_UPDATE_FILE" 2>/dev/null)
+    local pending_tag fallback
+    read -r pending_tag fallback < "$PENDING_UPDATE_FILE" 2>/dev/null
     if [[ -z "$pending_tag" ]]; then
         rm -f "$PENDING_UPDATE_FILE"
         return 1
@@ -239,7 +293,7 @@ resume_pending_update() {
     check_repo_health || return 1
 
     # Re-fetch in case the interrupted fetch left incomplete objects
-    timeout 30 git -c gc.auto=0 -C "$REPO_DIR" fetch --tags 2>/dev/null
+    fetch_tags "${FETCH_TIMEOUT:-30}"
 
     # Verify tag still exists
     if ! git -C "$REPO_DIR" rev-parse "$pending_tag^{}" >/dev/null 2>&1; then
@@ -248,12 +302,28 @@ resume_pending_update() {
         return 1
     fi
 
-    if force_checkout "$pending_tag"; then
+    # Again even if HEAD is there already: a power cut right after the
+    # checkout can leave files empty that git still counts as checked out.
+    if force_checkout "$pending_tag" "${fallback:--}"; then
         return 0
     fi
     log "resume failed for $pending_tag"
-    rm -f "$PENDING_UPDATE_FILE"
+    # the marker stays unless the tree is back on the built revision: the next
+    # boot tries again instead of running from a half-written tree
+    if return_to_fallback "${fallback:--}"; then
+        rm -f "$PENDING_UPDATE_FILE"
+    fi
     return 1
+}
+
+# ── return_to_fallback ───────────────────────────────────
+# After a checkout that failed half-way: put the tree back to the revision the
+# install was built from.
+return_to_fallback() {
+    local rev="$1"
+    [[ -n "$rev" && "$rev" != "-" ]] || return 1
+    git -c gc.auto=0 -c core.fsync=all -c advice.detachedHead=false -C "$REPO_DIR" checkout -f "$rev" 2>/dev/null || return 1
+    sync
 }
 
 # ── safe_update ──────────────────────────────────────────
@@ -276,7 +346,7 @@ safe_update() {
     check_disk_space || return 1
 
     # 4) Fetch tags with timeout (network failure = skip)
-    if ! timeout "${FETCH_TIMEOUT:-30}" git -c gc.auto=0 -C "$REPO_DIR" fetch --tags 2>/dev/null; then
+    if ! fetch_tags "${FETCH_TIMEOUT:-30}"; then
         log "fetch failed (network unavailable?)"
         return 1
     fi
@@ -303,12 +373,21 @@ safe_update() {
         return 1  # HEAD is ahead of latest tag
     fi
 
+    # 7b) A tag whose build failed on this machine is not tried again
+    if [[ "$(cat "$SKIP_FILE" 2>/dev/null)" == "$latest $target_rev" ]]; then
+        return 1
+    fi
+
     # 8) Checkout with verification (force — overwrite local changes)
-    local current_tag
+    local current_tag fallback
     current_tag=$(git -C "$REPO_DIR" describe --tags --exact-match HEAD 2>/dev/null || echo "${current_rev:0:8}")
+    fallback=$(built_rev)
     log "updating: $current_tag → $latest"
-    if ! force_checkout "$latest"; then
+    if ! force_checkout "$latest" "${fallback:--}"; then
         log "update to $latest failed"
+        if return_to_fallback "${fallback:--}"; then
+            rm -f "$PENDING_UPDATE_FILE"
+        fi
         return 1
     fi
     log "updated to $latest"
@@ -320,16 +399,23 @@ safe_update() {
 # interrupted build can be rolled back on next boot.
 # Serialized against the boot script's self-heal rebuild via BUILD_LOCK_FILE —
 # two concurrent colcon builds in one workspace corrupt each other.
+# Returns 0 built, 1 the build failed, 2 refused for disk space before
+# anything was touched.
 safe_build() {
     ( flock -x 200; safe_build_locked ) 200>"$BUILD_LOCK_FILE"
+}
+
+# The same from an empty build/ (what the boot script's "Retrying clean" does):
+# some failures come from the previous revision's build files, not the source.
+safe_build_clean() {
+    ( flock -x 200; rm -rf "$WORKSPACE_DIR/build"; safe_build_locked ) 200>"$BUILD_LOCK_FILE"
 }
 
 safe_build_locked() {
     local install_dir="$WORKSPACE_DIR/install"
     local backup_dir="$WORKSPACE_DIR/install.bak"
-    local build_dir="$WORKSPACE_DIR/build"
 
-    check_disk_space || return 1
+    check_disk_space || return 2
 
     # Mark build in progress
     echo "$(date +%s)" > "$PENDING_BUILD_FILE"
@@ -350,8 +436,11 @@ safe_build_locked() {
             --base-paths src/physicar-ros \
             --cmake-args -DCMAKE_BUILD_TYPE=Release 2>&1 | tail -5); then
         # Build succeeded — remove backup and pending marker, and stamp
-        # the revision this install was built from (boot self-heal checks it)
+        # the revision this install was built from (boot self-heal checks it).
+        # sync first: the stamp must not reach the disk before the build does.
+        sync
         git -C "$REPO_DIR" rev-parse HEAD > "$install_dir/.physicar-head" 2>/dev/null || true
+        sync
         rm -rf "$backup_dir" 2>/dev/null
         rm -f "$PENDING_BUILD_FILE"
         log "build successful"
@@ -412,14 +501,80 @@ maybe_reexec() {
 # update to the latest so the first run comes up on the new version (same UX as the physicar-ext auto-update).
 # Offline: proceed with the existing code after a short fetch timeout (10s).
 # maybe_reexec omitted — new updater code taking effect from the next boot is enough.
+#
+# The update is done once it is BUILT. A build that fails (a tag that does not
+# compile here, a missing package) returns to the revision the install was
+# built from and rebuilds that, so the robot keeps working; the tag is skipped
+# until a newer one appears. A power cut at any point leaves the marker, and
+# the next boot carries on from it.
+#
+# A failed build is tried once more from an empty build/ before the tag is
+# counted as failed. A build refused for lack of disk space is not the tag's
+# fault: the tree goes back to the built revision and a later boot tries
+# again; so does a build that failed while the disk is (now) under the limit.
+boot_update() {
+    local target fallback rc
+    UPD_TARGET=""; UPD_FALLBACK=""
+    if ! safe_update; then
+        return 0   # no update (offline, up to date, skipped, or it failed before the checkout)
+    fi
+    target="${UPD_TARGET:-?}"; fallback="${UPD_FALLBACK:--}"
+    safe_build; rc=$?
+    if (( rc == 1 )) && [[ "$fallback" != "-" ]]; then
+        log "build of $target failed — trying once more from an empty build/"
+        safe_build_clean; rc=$?
+    fi
+    if (( rc == 0 )); then
+        rm -f "$PENDING_UPDATE_FILE"
+        [[ "$fallback" == "-" ]] || rm -f "$SKIP_FILE"   # a new tag built: forget the skipped one
+        sync
+        return 0
+    fi
+    if [[ "$fallback" == "-" ]]; then
+        # building the fallback itself (resumed): the boot script's own rebuild takes over, as before
+        log "build of $target FAILED and there is no revision to return to"
+        rm -f "$PENDING_UPDATE_FILE"
+        return 1
+    fi
+    if (( rc == 2 )) && [[ -d "$WORKSPACE_DIR/build" ]]; then
+        # refused before anything was touched: install/ and build/ are the
+        # built revision's, so going back needs no build
+        log "no disk space to build $target — staying on ${fallback:0:8}, a later boot tries again"
+        if return_to_fallback "$fallback"; then
+            rm -f "$PENDING_UPDATE_FILE"
+        fi
+        return 1
+    fi
+    if (( rc == 1 )) && check_disk_space; then
+        log "build of $target FAILED — returning to ${fallback:0:8}; $target is skipped until a newer tag"
+        echo "$target $(git -C "$REPO_DIR" rev-parse "$target^{}" 2>/dev/null)" > "$SKIP_FILE"
+    else
+        log "build of $target failed with the disk under the limit — returning to ${fallback:0:8}, a later boot tries again"
+    fi
+    # the marker names the fallback before its checkout starts, so an
+    # interrupted or impossible checkout never leaves the failed tag in it
+    echo "$fallback -" > "$PENDING_UPDATE_FILE"
+    sync
+    if force_checkout "$fallback" "-" && safe_build; then
+        rm -f "$PENDING_UPDATE_FILE"
+        sync
+        log "back on ${fallback:0:8}"
+        return 0
+    fi
+    # The marker ("<fallback> -") stays: the next boot builds the fallback once
+    # more, then leaves it to the boot script's own rebuild.
+    log "rebuild of ${fallback:0:8} failed too"
+    return 1
+}
+
 if [[ "${1:-}" == "--boot" ]]; then
     if [[ "${DEV:-}" != "true" ]]; then
         log "boot update check..."
         recover_install
+        # locks a power cut left during a checkout would stop the resume below
+        _git_dir=$(resolve_git_dir) && clean_stale_locks "$_git_dir"
         FETCH_TIMEOUT=10
-        if safe_update; then
-            safe_build
-        fi
+        boot_update
     fi
     exit 0
 fi
@@ -432,7 +587,7 @@ update_available() {
     check_repo_health || return 1
     local pattern latest cur
     pattern=$(detect_tag_pattern)
-    timeout 30 git -c gc.auto=0 -C "$REPO_DIR" fetch --tags --force 2>/dev/null || return 1
+    fetch_tags 30 --force || return 1
     latest=$(git -C "$REPO_DIR" tag -l "$pattern" --sort=-version:refname | head -1)
     [[ -n "$latest" ]] || return 1
     cur=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null)

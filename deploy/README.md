@@ -49,14 +49,104 @@ sudo bash /opt/physicar/src/physicar-ros/deploy/create-real-image.sh
 ```
 
 Output: `physicar-YYYYMMDD.img.gz` on the USB. Flash with Raspberry Pi Imager; auto-expands on first boot.
+The copy (never the source robot) is cleaned before it is written to the USB
+drive; each flashed kit makes its own identity and hotspot at first boot.
+
+Removed from the copy:
+- SSH host keys (`/etc/ssh/ssh_host_*`); `/etc/machine-id` is emptied and
+  `/var/lib/dbus/machine-id` removed unless it is the usual link to it.
+- NetworkManager's `secret_key` and every saved network with its password:
+  keyfiles in `/etc/NetworkManager/system-connections/` (the hotspot's
+  included) and the profiles NetworkManager keeps as `/etc/netplan/90-NM-*.yaml`
+  (Wi-Fi joined from the rear screen or nmcli, and the Imager's network that
+  `install-real.sh` moved into NetworkManager).
+- The Imager's network settings: `/etc/netplan/50-cloud-init.yaml` and
+  `50-cloud-init.yaml.bak`, cloud-init's copies (`network-config.json` and the
+  cached `obj.pkl` under `/var/lib/cloud/instances/`, and its logs
+  `/var/log/cloud-init*.log*`), and `network-config` on the `system-boot`
+  partition, which is replaced by a plain wired-only file.
+- This robot's update state: `/opt/physicar/.physicar-update-pending` and
+  `.physicar-update-skip`.
+
+Not removed, so check the source robot first:
+- `/opt/physicar/userdata/`: a `password` there replaces every kit's own
+  default password; `.env` settings are meant to travel.
+- `~/.ssh/authorized_keys`.
+- The student workspace and code-server state under `/home/physicar`.
+- `user-data` on `system-boot` (the Imager's user settings, and any blocks
+  added with `PASSWORD_RESET.md`).
+
+### Certificate of real.physicar.ai
+
+A robot serves its console at `https://real.physicar.ai` on its own Wi-Fi
+(the name resolves to the hotspot address 10.42.0.1). All robots share one
+Let's Encrypt certificate, reissued every 7 days and published at
+`https://real-cert.physicar.ai/current/` (`fullchain.pem`, `privkey.pem`,
+`meta.json`; public on purpose). It reaches a robot in two ways, and both end
+in the same place: `/etc/nginx/ssl/le.crt` and `le.key`,
+`/var/lib/physicar/cert-fingerprint`, an nginx reload, and
+`/etc/nginx/html/cert_info` for the certificate gate.
+
+1. **Download** — whenever the robot has internet, the watcher in
+   `physicar.sh` (`fetch_cert_once`) downloads the current certificate.
+2. **Carried by a browser** — for a robot that stays offline. A browser that
+   visited `https://physicar.ai` while online keeps the current certificate
+   in cookies (`physicar_cert_bundle_0`, `_1`, …; `Domain=physicar.ai;
+   Path=/network/cert-offer`, not `Secure`, kept until the certificate
+   expires). On the robot's Wi-Fi the browser sends them with
+   `POST /network/cert-offer`:
+   - `static/internet.html` makes that call before it asks for the robot to
+     be put on the internet (the page a browser reaches over plain HTTP when
+     the certificate has expired), and continues to `https://real.physicar.ai/`
+     if the robot took the certificate;
+   - `static/js/cert-offer.js` makes it once per load of the workbench page,
+     so a robot is renewed before its certificate expires. When the robot
+     took the certificate, the script renews that tab's cookie for the
+     certificate gate, as `/internet` would.
+
+   `physicar_webserver/cert_offer.py` rebuilds the two PEM files from the
+   cookies and hands them to the watcher (`install_offered_cert` in
+   `physicar.sh`), which installs them only if all of this holds; otherwise
+   nothing changes:
+   - the chain leads to a root of the system trust store, for a server, for
+     the name `real.physicar.ai` (`openssl verify -no_check_time`: the dates
+     are left out because the clock of an offline robot is behind);
+   - it is not expired by the robot's own clock, and it expires later than
+     the certificate the robot has;
+   - the key belongs to the certificate.
+
+   The answer is `{"installed": bool, "reason": "..."}`; the reasons are
+   listed in `cert_offer.handle`. The cookies are set by the site
+   (physicar-ai-site `functions/real-cert.js`; the value format is described
+   there and in `cert_offer.py`, change both together). Nothing is shown to
+   the user in either direction.
+
+Limits: only a browser that visited physicar.ai within the certificate's
+lifetime carries a usable one, and an address typed with `https://` on a robot
+whose certificate has expired shows the browser's own warning (no page of the
+robot runs there); `real.physicar.ai` without a scheme, or with `http://`,
+reaches `/internet`.
+
+The hand-over on `/internet` depends on browsers sending a cookie that was set
+over HTTPS to the same name over plain HTTP (they do: Chrome 149, Firefox 157,
+WebKit 27.2). Chrome has an experiment, off by default, that binds cookies to
+their scheme (`EnableSchemeBoundCookies`); with it only the workbench page's
+background offer, which runs over HTTPS, still works.
 
 
 
 ## Update propagation (real robots)
 
 `updater.sh` refreshes the repo checkout and rebuilds ROS packages; it never
-re-runs the installer. For a change to reach robots in the field it must
-therefore live on one of these paths:
+re-runs the installer. The checkout and build happen at boot (`--boot`); an
+update counts as done once it is built. A tag that does not build on the
+machine sends it back to the revision its install was built from (rebuilt),
+and that tag is skipped until a newer one appears
+(`/opt/physicar/.physicar-update-skip`). The marker
+`/opt/physicar/.physicar-update-pending` keeps an update that a power cut
+interrupted, and the next boot finishes it (checkout again, build). For a
+change to reach robots in the field it must therefore live on one of these
+paths:
 
 1. **Repo-direct (preferred)** — the running system executes/serves the repo
    copy itself: `physicar.sh`, systemd units, udev rules, nginx config,

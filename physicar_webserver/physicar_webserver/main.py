@@ -10,16 +10,19 @@ REST API for robot control and monitoring
 """
 
 import asyncio
+import math
 import socket
 import struct
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
+from typing import Optional
+from urllib.parse import urlsplit
+from fastapi import FastAPI
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 # GZipMiddleware removed — causes buffering of SSE/MJPEG streams
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.base import BaseHTTPMiddleware
 
 # Authentication is handled by nginx (see deploy/).
 # FastAPI listens on 127.0.0.1:8000 and trusts every request that reaches it.
@@ -170,36 +173,124 @@ app = FastAPI(
 
 # ── Middleware (order: last added = outermost = runs first) ──────────────
 
-# CORS - FastAPI handles CORS independently (works with or without nginx)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["Content-Type", "Authorization", "X-Password"],
-    allow_credentials=True,
-    max_age=86400,
-)
+# Browser requests from another site are refused. Hotspot and loopback clients
+# need no password (nginx), so a page of another site open in such a client's
+# browser must not be able to use this API. A browser names the page's site in
+# `Origin` on every WebSocket handshake and every non-GET request; when its
+# host differs from the host the request was sent to, the answer is 403 (a
+# refused handshake for WebSockets). Requests without Origin — curl, Python,
+# the extension host (Node), the simulator — are not affected. Host names are
+# compared without the port (nginx forwards `Host $host`, which has none);
+# behind the simulator's gateway the browser's host also arrives as
+# X-Forwarded-Host (code-server's own origin check reads it the same way). A
+# browser cannot send X-Forwarded-Host to another site without a preflight,
+# and the preflight is refused here first. /health is open to every site
+# (physicar.ai checks whether a robot is reachable) and is the only path with
+# CORS.
+_CORS_OPEN_PATHS = ("/health",)
 
 
-# Private Network Access (Chrome 92+: HTTPS pages → local HTTP device)
-class PrivateNetworkAccessMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        if (request.method == "OPTIONS"
-                and request.headers.get("Access-Control-Request-Private-Network") == "true"):
+def _scope_header(scope, name: bytes) -> Optional[str]:
+    for key, value in scope.get("headers") or ():
+        if key == name:
+            return value.decode("latin-1")
+    return None
+
+
+def _host_name(value: str) -> Optional[str]:
+    """`name`, `name:port` or `[v6]:port` → the lower-case host name."""
+    try:
+        return urlsplit("//" + value.split(",")[0].strip()).hostname
+    except ValueError:
+        return None
+
+
+def _origin_allowed(scope) -> bool:
+    origin = _scope_header(scope, b"origin")
+    if origin is None:
+        return True
+    try:
+        parts = urlsplit(origin.strip())
+        web = parts.scheme in ("http", "https")
+        origin_host = parts.hostname if web else None
+    except ValueError:
+        origin_host = None
+    if not origin_host:
+        return False   # "null" (file://, sandboxed frames) or not a web origin
+    for header in (b"host", b"x-forwarded-host"):
+        value = _scope_header(scope, header)
+        if value and _host_name(value) == origin_host:
+            return True
+    return False
+
+
+class SameOriginMiddleware:
+    """Pure ASGI (sees WebSocket handshakes too; no buffering of SSE/MJPEG)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        if scope.get("path") in _CORS_OPEN_PATHS:
+            if scope["type"] == "http":
+                await self._open(scope, receive, send)
+            else:
+                await self.app(scope, receive, send)
+            return
+        if not _origin_allowed(scope):
+            if scope["type"] == "websocket":
+                # closing before accept = the server answers HTTP 403
+                await send({"type": "websocket.close", "code": 1008})
+            else:
+                from starlette.responses import JSONResponse
+                await JSONResponse({"detail": "Cross-origin request refused."},
+                                   status_code=403)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+    async def _open(self, scope, receive, send):
+        cors = [(b"access-control-allow-origin", b"*"),
+                (b"access-control-allow-private-network", b"true")]
+        if scope.get("method") == "OPTIONS":
+            # preflight (also the old Private Network Access one)
             from starlette.responses import Response as StarletteResponse
-            return StarletteResponse(status_code=204, headers={
-                "Access-Control-Allow-Origin": request.headers.get("Origin", "*"),
-                "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-                "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Password",
-                "Access-Control-Allow-Credentials": "true",
-                "Access-Control-Allow-Private-Network": "true",
+            await StarletteResponse(status_code=204, headers={
+                "Access-Control-Allow-Methods": "GET, OPTIONS",
                 "Access-Control-Max-Age": "86400",
-            })
-        response = await call_next(request)
-        response.headers["Access-Control-Allow-Private-Network"] = "true"
-        return response
+                **{k.decode(): v.decode() for k, v in cors},
+            })(scope, receive, send)
+            return
 
-app.add_middleware(PrivateNetworkAccessMiddleware)
+        async def send_with_cors(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", [])) + cors
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_cors)
+
+
+app.add_middleware(SameOriginMiddleware)
+
+
+# Python's JSON parser accepts NaN / Infinity, and the models refuse them as
+# commands. FastAPI's own 422 answer repeats the input, which JSON cannot carry
+# (a 500 instead of the 422): the same answer, with such numbers as text.
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request, exc: RequestValidationError):
+    def plain(v):
+        if isinstance(v, float) and not math.isfinite(v):
+            return str(v)
+        if isinstance(v, dict):
+            return {k: plain(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [plain(x) for x in v]
+        return v
+    return JSONResponse(status_code=422,
+                        content={"detail": plain(jsonable_encoder(exc.errors()))})
 
 # Block mutating Network/Settings endpoints in SIM mode (no real hardware/wifi).
 # Read-only endpoints still work and return placeholder data.

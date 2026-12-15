@@ -15,7 +15,10 @@ every viewer sees the output.
 
 Reachability: uvicorn binds 127.0.0.1:8000; the workspace nginx proxies
 /evaluation/ only from the simulator container (172.30.0.3 —
-deploy/sim/etc/nginx/sites-available/physicar). Never from the browser.
+deploy/sim/etc/nginx/sites-available/physicar). Never from the browser: a
+request that carries a browser's Origin or Sec-Fetch-Site header is refused
+(403) even when it arrives another way (e.g. code-server's port proxy, which
+nginx also blocks for this port).
 
 Stream frames (one JSON object per line):
   {"phase": "log", "stream": "stdout"|"stderr", "line": "...", ["truncated": true]}
@@ -29,17 +32,25 @@ import signal
 import time
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-router = APIRouter(prefix="/evaluation", tags=["Evaluation"])
+
+def _not_from_a_browser(request: Request) -> None:
+    if "origin" in request.headers or "sec-fetch-site" in request.headers:
+        raise HTTPException(status_code=403,
+                            detail="not available to the browser")
+
+
+router = APIRouter(prefix="/evaluation", tags=["Evaluation"],
+                   dependencies=[Depends(_not_from_a_browser)])
 
 _LINE_MAX = 300     # max length of a single log line
 _RATE_MAX = 30      # max log lines per second per stream (excess dropped + 1 summary line)
 
 _lock = asyncio.Lock()
-_proc: Optional[asyncio.subprocess.Process] = None
+_run: Optional["_Run"] = None
 _exit_code: Optional[int] = None
 
 
@@ -48,34 +59,64 @@ class RunRequest(BaseModel):
     wall_limit_s: float = 390.0   # backstop only — the simulator's evaluation session owns the sim-time verdict
 
 
+class _Run:
+    """One student run. The command may leave processes behind that keep its
+    output open (`python3 a.py & python3 b.py`, a helper of a program that
+    crashed): the run lasts until the output stream closes, not only until the
+    leader exits. start_new_session=True makes the leader the head of its own
+    process group (pgid = its pid), so /stop and the backstop reach everything
+    it started, also after the leader is gone. Linux does not reuse a pgid
+    number while a member of the group lives."""
+
+    def __init__(self, proc: asyncio.subprocess.Process):
+        self.proc = proc
+        self.pgid = proc.pid
+        self.streaming = True            # the output stream is still open
+        # stopped: the stream may end even if a pipe stays open
+        self.abandon = asyncio.Event()
+
+    def alive(self) -> bool:
+        return self.proc.returncode is None or self.streaming
+
+    def gone(self) -> bool:
+        """Leader reaped and no process of the group left."""
+        if self.proc.returncode is None:
+            return False
+        try:
+            os.killpg(self.pgid, 0)
+            return False
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+
+
 def _alive() -> bool:
-    return _proc is not None and _proc.returncode is None
+    return _run is not None and _run.alive()
 
 
-async def _kill(proc: asyncio.subprocess.Process) -> None:
-    """SIGTERM the whole process group → 3 s grace → SIGKILL, then wait for the leader."""
-    try:
-        pgid = os.getpgid(proc.pid)
-    except Exception:
-        return
+async def _kill(run: _Run) -> None:
+    """SIGTERM the whole process group → 3 s grace → SIGKILL → 1 s, until the
+    leader is reaped and nothing of the group is left. Then the stream may end
+    even if a process that left the group (setsid) still holds the output."""
+    loop = asyncio.get_running_loop()
     for sig, grace in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 1.0)):
-        if proc.returncode is not None:
-            return
+        if run.gone():
+            break
         try:
-            os.killpg(pgid, sig)
-        except Exception:
+            os.killpg(run.pgid, sig)
+        except OSError:
             pass
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=grace)
-            return
-        except asyncio.TimeoutError:
-            continue
+        end = loop.time() + grace
+        while not run.gone() and loop.time() < end:
+            await asyncio.sleep(0.05)
+    run.abandon.set()
 
 
 @router.post("/run")
 async def run(req: RunRequest):
     """Start the student process and stream its output until it exits."""
-    global _proc, _exit_code
+    global _run, _exit_code
     command = req.command.strip()
     if not command or len(command) > 200:
         raise HTTPException(status_code=400, detail="invalid command")
@@ -92,7 +133,8 @@ async def run(req: RunRequest):
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             start_new_session=True, cwd=os.path.expanduser("~/physicar_ws"),
             env={**os.environ, "PYTHONUNBUFFERED": "1"})   # prints reach the run log at once — no -u in the student's command
-        _proc = proc
+        this = _Run(proc)
+        _run = this
         _exit_code = None
 
     queue: asyncio.Queue = asyncio.Queue()
@@ -117,16 +159,19 @@ async def run(req: RunRequest):
             await queue.put({"phase": "log", "stream": name, "line": line[:_LINE_MAX]})
 
     async def backstop():
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=wall_limit)
-        except asyncio.TimeoutError:
-            await _kill(proc)
+        # bounds the whole run: the leader and whatever keeps its output open
+        loop = asyncio.get_running_loop()
+        end = loop.time() + wall_limit
+        while this.alive() and loop.time() < end:
+            await asyncio.sleep(1.0)
+        if this.alive():
+            await _kill(this)
 
     async def activity():
         # A running evaluation is student activity — the host's idle-stop heartbeat
         # only watches terminals and startup.log, so mark it here every 30 s.
         marker = "/opt/physicar/userdata/.eval-active"
-        while proc.returncode is None:
+        while this.alive():
             try:
                 with open(marker, "a"):
                     os.utime(marker, None)
@@ -143,7 +188,8 @@ async def run(req: RunRequest):
         waiter = asyncio.create_task(proc.wait())
         try:
             while True:
-                if waiter.done() and all(p.done() for p in pumps) and queue.empty():
+                if waiter.done() and queue.empty() and (
+                        all(p.done() for p in pumps) or this.abandon.is_set()):
                     break
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=0.5)
@@ -156,6 +202,7 @@ async def run(req: RunRequest):
         finally:
             # The relay (sim_api) went away: keep the student process running — it is
             # not this side's decision to stop it; the backstop still bounds it.
+            this.streaming = False
             for p in pumps:
                 p.cancel()
             beat.cancel()
@@ -177,11 +224,17 @@ async def _finish(proc, guard):
 
 @router.post("/stop")
 async def stop():
-    """Idempotent stop — succeeds quietly even if nothing is running. Returns once the
-    process is gone, so an immediate re-run cannot race the running check."""
-    proc = _proc
-    if proc is not None and proc.returncode is None:
-        await _kill(proc)
+    """Idempotent stop — succeeds quietly even if nothing is running. Stops
+    the whole process group (also what the command left running in the
+    background) and returns once it is gone and the stream has sent its exit
+    frame, so an immediate re-run cannot race the running check."""
+    this = _run
+    if this is not None and this.alive():
+        await _kill(this)
+        loop = asyncio.get_running_loop()
+        end = loop.time() + 2.0   # the stream notices within its 0.5 s poll
+        while this.streaming and loop.time() < end:
+            await asyncio.sleep(0.05)
     return {"ok": True}
 
 

@@ -266,7 +266,9 @@
             const status = document.getElementById('status-msg');
             status.className = 'status-msg ' + type;
             if (type === 'connecting') {
-                status.innerHTML = '<div class="spinner"></div>' + message;
+                // the message can hold a network name: text, never markup
+                status.innerHTML = '<div class="spinner"></div>';
+                status.appendChild(document.createTextNode(message));
             } else {
                 status.textContent = message;
             }
@@ -618,7 +620,10 @@
                     if (aCur !== bCur) return aCur - bCur;
                     return b.signal - a.signal;
                 });
-                list.innerHTML = networks.slice(0, 100).map(n => {
+                // Network and connection names come from the air: they go in as
+                // text and as listener arguments, never into markup or handler code.
+                list.textContent = '';
+                networks.slice(0, 100).forEach(n => {
                     const isConnected = n.ssid === connectedSsid;
                     const savedConn = savedMap.get(n.ssid);
                     const bars = n.signal > -50 ? 4 : n.signal > -60 ? 3 : n.signal > -70 ? 2 : 1;
@@ -629,30 +634,34 @@
                         n.security === 'enterprise' ? '<span class="security-icon" title="Enterprise">🏢</span>' :
                         '<span class="security-icon" title="Password required">🔒</span>';
                     const freqBadge = n.frequency > 5000 ? '<span style="color:#888;font-size:0.8rem;margin-right:8px;">5G</span>' : '';
-                    const safeSsid = n.ssid.replace(/'/g, "\\'");
                     const forgetBtn = savedConn
-                        ? '<button class="wifi-popup-forget" onclick="event.stopPropagation();forgetWifi(\'' + savedConn.name.replace(/'/g, "\\'") + '\', \'' + safeSsid + '\')" title="Forget saved network" aria-label="Forget"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg></button>'
+                        ? '<button class="wifi-popup-forget" title="Forget saved network" aria-label="Forget"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg></button>'
                         : '';
+                    const item = document.createElement('div');
+                    item.className = 'wifi-popup-item' + (isConnected ? ' connected' : '') + (savedConn ? ' saved' : '');
+                    item.innerHTML = (isConnected ? '<span class="connected-icon">✔</span>' : '')
+                        + '<span class="ssid"></span>'
+                        + secIcon + freqBadge
+                        + '<div class="signal-bars">' + signalBars + '</div>'
+                        + forgetBtn;
+                    item.querySelector('.ssid').textContent = n.ssid;
                     // Connected items: no click handler (already connected, nothing to do).
                     // Saved items: activate via stored credentials (no password prompt).
                     // Other items: open password modal as before.
-                    let clickAttr;
                     if (isConnected) {
-                        clickAttr = '';
+                        // nothing
                     } else if (savedConn) {
-                        const safeName = savedConn.name.replace(/'/g, "\\'");
-                        clickAttr = ' onclick="closeWifiPopup(); activateSavedWifi(\'' + safeName + '\', \'' + safeSsid + '\')"';
+                        item.addEventListener('click', () => { closeWifiPopup(); activateSavedWifi(savedConn.name, n.ssid); });
                     } else {
-                        clickAttr = ' onclick="closeWifiPopup(); selectWifi(\'' + safeSsid + '\', \'' + n.security + '\')"';
+                        item.addEventListener('click', () => { closeWifiPopup(); selectWifi(n.ssid, n.security); });
                     }
-                    return '<div class="wifi-popup-item' + (isConnected ? ' connected' : '') + (savedConn ? ' saved' : '') + '"' + clickAttr + '>'
-                        + (isConnected ? '<span class="connected-icon">✔</span>' : '')
-                        + '<span class="ssid">' + escapeHtml(n.ssid) + '</span>'
-                        + secIcon + freqBadge
-                        + '<div class="signal-bars">' + signalBars + '</div>'
-                        + forgetBtn
-                        + '</div>';
-                }).join('');
+                    if (savedConn) {
+                        item.querySelector('.wifi-popup-forget').addEventListener('click', (event) => {
+                            event.stopPropagation(); forgetWifi(savedConn.name, n.ssid);
+                        });
+                    }
+                    list.appendChild(item);
+                });
             } catch (e) {
                 list.innerHTML = '<div class="wifi-popup-scanning" style="color:#ff6666;cursor:pointer" onclick="scanWifiPopup()">Scan failed — tap to retry</div>';
             }
@@ -1171,7 +1180,9 @@
         }
 
         async function adjustSpeedGain(delta) {
-            const newValue = Math.round(Math.max(0.1, Math.min(5.0, (calibrationData.speed_gain || 1.0) + delta)) * 100) / 100;
+            // 0.5 ~ 2.0 (the web server's and the driver's range); a stored value outside it
+            // steps straight back into the range
+            const newValue = Math.round(Math.max(0.5, Math.min(2.0, (calibrationData.speed_gain || 1.0) + delta)) * 100) / 100;
             try {
                 const res = await fetch('/kiosk/calibration/speed_gain', {
                     method: 'POST',

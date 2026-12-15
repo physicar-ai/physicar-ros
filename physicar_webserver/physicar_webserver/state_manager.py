@@ -110,11 +110,13 @@ class StateBuffer:
             return time.monotonic() - self.last_ts
     
     def wait(self, last_seq: int, timeout: float = 0.5) -> Tuple[Optional[dict], int]:
-        """Wait for new data. Returns (data, new_seq)."""
+        """Wait for new data. Returns (data, new_seq); (None, last_seq) after
+        the timeout. A topic that never published (seq 0) waits too: streams
+        start with last_seq = -1 and must not spin before the first message."""
         with self.condition:
-            if self.seq == last_seq:
+            if self.seq == last_seq or self.seq == 0:
                 self.condition.wait(timeout)
-            if self.seq != last_seq:
+            if self.seq != last_seq and self.seq != 0:
                 self._ensure_processed()
                 return self.data, self.seq
             return None, last_seq
@@ -223,7 +225,14 @@ def process_joints(msg: JointState) -> dict:
 
 def process_laser_scan(msg: LaserScan, step_deg: float = 1.0) -> dict:
     """Process LaserScan message to dict.
-    
+
+    One key per multiple of step_deg (degrees; "0" = straight ahead, + = left):
+    the reading of the sample nearest to that angle, within max(0.25°, half
+    the sample spacing) — so every multiple the scan covers has a key, "0"
+    included, whatever the spacing (the simulator: 720 samples over ±180°; the
+    real driver: 359° in steps of 359° / (points - 1)). -180 and 180 are one
+    direction, keyed "180": a full scan gives 360 / step keys.
+
     For invalid readings (inf, nan, out of range), uses the minimum valid value
     from neighboring readings within ±step range. Returns null only if all
     neighbors are also invalid.
@@ -250,29 +259,54 @@ def process_laser_scan(msg: LaserScan, step_deg: float = 1.0) -> dict:
                         min_val = r
         return min_val
     
+    # For each multiple k * step_deg, the nearest sample. A fixed 0.25° window
+    # missed multiples that fall between two samples (the simulator's 0.50070°
+    # spacing put the two samples next to 0° at ±0.2503°: no "0" key); half the
+    # spacing always holds the nearer of the two. The search goes multiple by
+    # multiple, so a step finer than the spacing (the App's 0.5) misses none.
+    tol = max(0.25, abs(angle_increment_deg) / 2 + 1e-6)
+    turn = 360.0 / step_deg
+    per_turn = round(turn) if abs(turn - round(turn)) < 1e-9 else 0   # 0: 360 is no multiple of step
+    nearest = {}                          # k (angle = k * step) -> (offset, sample index)
+    if num_readings and angle_increment_deg and math.isfinite(angle_increment_deg) and math.isfinite(angle_min_deg):
+        ends = (angle_min_deg, angle_min_deg + (num_readings - 1) * angle_increment_deg)
+        for k in range(math.ceil((min(ends) - tol) / step_deg), math.floor((max(ends) + tol) / step_deg) + 1):
+            angle_deg = k * step_deg
+            j = round((angle_deg - angle_min_deg) / angle_increment_deg)
+            best = None
+            for i in (j - 1, j, j + 1):
+                if 0 <= i < num_readings:
+                    off = abs(angle_min_deg + i * angle_increment_deg - angle_deg)
+                    if off <= tol and (best is None or off < best[0]):
+                        best = (off, i)
+            if best is None:
+                continue
+            kc = k
+            if per_turn:   # one key per direction: the angle in (-180, 180] (-180 is "180")
+                kc += per_turn * ((per_turn - 2 * k) // (2 * per_turn))
+            if kc not in nearest or best[0] < nearest[kc][0]:
+                nearest[kc] = best
+
     ranges_dict = {}
-    for i, r in enumerate(msg.ranges):
-        angle_deg = angle_min_deg + i * angle_increment_deg
-        
-        # Check if angle is divisible by step (with tolerance)
-        remainder = abs(angle_deg % step_deg)
-        if remainder < 0.25 or remainder > (step_deg - 0.25):
-            angle_key = round(angle_deg / step_deg) * step_deg
-            if angle_key == int(angle_key):
-                angle_str = str(int(angle_key))
+    for k in sorted(nearest):
+        i = nearest[k][1]
+        angle_key = k * step_deg
+        if angle_key == int(angle_key):
+            angle_str = str(int(angle_key))
+        else:
+            angle_str = f"{angle_key:.1f}"
+
+        r = msg.ranges[i]
+        if is_valid(r):
+            ranges_dict[angle_str] = round(r, 3)
+        else:
+            # Invalid reading: use minimum from neighbors within ±step/2 range
+            min_neighbor = get_min_in_range(i, step_deg / 2)
+            if min_neighbor is not None:
+                ranges_dict[angle_str] = round(min_neighbor, 3)
             else:
-                angle_str = f"{angle_key:.1f}"
-            
-            if is_valid(r):
-                ranges_dict[angle_str] = round(r, 3)
-            else:
-                # Invalid reading: use minimum from neighbors within ±step/2 range
-                min_neighbor = get_min_in_range(i, step_deg / 2)
-                if min_neighbor is not None:
-                    ranges_dict[angle_str] = round(min_neighbor, 3)
-                else:
-                    ranges_dict[angle_str] = None
-    
+                ranges_dict[angle_str] = None
+
     return {
         "step": step_deg,
         "count": len(ranges_dict),
@@ -412,7 +446,12 @@ class StateManager:
         # Special buffer for camera (bytes, not dict)
         self._camera_buffer = StateBuffer()
         self._camera_subscription = None
-        
+        self._camera_param_client = None   # see _get_camera_resolution
+        self._camera_param_lock = threading.Lock()
+        # one subscription per topic: first reads can come from several
+        # worker threads at once (GET /states one-shot runs in the pool)
+        self._sub_lock = threading.Lock()
+
         
         # Published command state (what we sent, not subscribed)
         self._cmd_state = {
@@ -452,6 +491,12 @@ class StateManager:
         """Ensure subscription exists for a topic (lazy initialization)."""
         if key in self._subscriptions:
             return True
+        with self._sub_lock:
+            return self._ensure_subscription_locked(key)
+
+    def _ensure_subscription_locked(self, key: str) -> bool:
+        if key in self._subscriptions:
+            return True
         
         if self._node is None:
             return False
@@ -478,6 +523,12 @@ class StateManager:
     
     def _ensure_camera_subscription(self) -> bool:
         """Ensure camera subscription exists."""
+        if self._camera_subscription is not None:
+            return True
+        with self._sub_lock:
+            return self._ensure_camera_subscription_locked()
+
+    def _ensure_camera_subscription_locked(self) -> bool:
         if self._camera_subscription is not None:
             return True
         
@@ -618,10 +669,21 @@ class StateManager:
             return self._cached_resolution
         
         try:
-            # Try to get parameters from camera node
+            # Try to get parameters from camera node. One client for the life
+            # of the node (a new one per call was never destroyed). Once the
+            # service was found absent (the simulator has none), later calls
+            # only check whether it has appeared since, without waiting.
             from rcl_interfaces.srv import GetParameters
-            client = self._node.create_client(GetParameters, '/camera/get_parameters')
-            if client.wait_for_service(timeout_sec=0.5):
+            with self._camera_param_lock:
+                client = getattr(self, '_camera_param_client', None)
+                if client is None:
+                    client = self._node.create_client(
+                        GetParameters, '/camera/get_parameters')
+                    self._camera_param_client = client
+                    ready = client.wait_for_service(timeout_sec=0.5)
+                else:
+                    ready = client.service_is_ready()
+            if ready:
                 request = GetParameters.Request()
                 request.names = ['width', 'height']
                 future = client.call_async(request)
@@ -697,10 +759,11 @@ class StateManager:
         self._ensure_camera_subscription()
         
         with self._camera_buffer.condition:
-            if self._camera_buffer.seq == last_seq:
+            # seq 0 = no frame yet: wait as well (see StateBuffer.wait)
+            if self._camera_buffer.seq in (last_seq, 0):
                 self._camera_buffer.condition.wait(timeout)
             
-            if self._camera_buffer.seq != last_seq:
+            if self._camera_buffer.seq not in (last_seq, 0):
                 return self._camera_buffer.raw_msg, self._camera_buffer.seq
             return None, last_seq
     

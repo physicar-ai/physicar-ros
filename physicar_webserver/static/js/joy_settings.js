@@ -41,7 +41,7 @@ window.createJoyPanel = function createJoyPanel(opts) {
   const MAP_BUTTONS = [
     { key: 'deadman_button',       label: 'Engage Drive (hold to drive)', noneLabel: 'while sticks move' },
     { key: 'camera_assist_button', label: 'Engage Camera (hold to aim)', noneLabel: 'while sticks move' },
-    { key: 'estop_button',         label: 'Emergency Stop (toggle)' },
+    { key: 'estop_button',         label: 'Emergency Stop (hold)' },
     { key: 'center_camera_button', label: 'Recenter Camera' },
   ];
   const TUNE_FLOATS = [

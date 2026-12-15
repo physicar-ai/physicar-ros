@@ -64,9 +64,13 @@ Configured via the `.env` file (`/opt/physicar/userdata/.env`).
 | `/camera/pan` | topic | [`Float64`](https://docs.ros2.org/latest/api/std_msgs/msg/Float64.html) | Camera pan (rad) |
 | `/camera/tilt` | topic | [`Float64`](https://docs.ros2.org/latest/api/std_msgs/msg/Float64.html) | Camera tilt (rad) |
 
+A value that is not a finite number (NaN, ±inf) is not a command: on `/speed` and `/cmd_vel` it stops the car, on `/steering`, `/camera/pan` and `/camera/tilt` it is ignored.
+
 ## Web API
 
 Interactive docs at `/docs` (OpenAPI).
+
+A browser may use the API only from the robot's own pages: a request whose `Origin` names another site is refused (403). `/health` is open to every site. Scripts, tools and `curl` send no `Origin` and are not affected.
 
 ### Sensor Queries
 
@@ -94,7 +98,7 @@ Query endpoints support real-time streaming via `?stream=true` (camera uses MJPE
 | `POST` | `/steering` | Steering command |
 | `POST` | `/camera/pan` | Camera pan |
 | `POST` | `/camera/tilt` | Camera tilt |
-| `WS` | `/speed/stream`, `/steering/stream` | Streaming write — each frame is the same `{"value": x}` as the POST. Dead-man switch: on disconnect the value is zeroed, so a dead client can't leave the robot driving. Used by the App control UI |
+| `WS` | `/speed/stream`, `/steering/stream` | Streaming write — each frame is the same `{"value": x}` as the POST. Dead-man switch: on disconnect a stream whose last value was not 0 is zeroed, so a dead client can't leave the robot driving; a stream that last sent 0 stops nothing (it does not own the drive). Used by the App control UI |
 
 ### Audio
 
@@ -103,7 +107,7 @@ Command-based playback on the robot speaker (played in the browser viewer in SIM
 | Method | Path | Description |
 |--------|------|-------------|
 | `GET` | `/audio` | List of currently playing items |
-| `POST` | `/audio/play` | Play one of `url` / `path` / `data` (base64 audio file). Options: `volume` (0–1), `loop`, `replace` |
+| `POST` | `/audio/play` | Play one of `url` (http/https) / `path` / `data` (base64 audio file). Options: `volume` (0–1), `loop`, `replace` |
 | `POST` | `/audio/stop` | Stop by `id`, or everything with `{"all": true}` |
 | `GET` | `/audio/volume` | Master volume (`{"master": 0–1}`, every sound × master, kept across reboots) |
 | `POST` | `/audio/volume` | Change volume of a playing item (`id`, `volume` 0–1); without `id` = the master volume |
@@ -132,7 +136,7 @@ Command-based playback on the robot speaker (played in the browser viewer in SIM
 
 ## Tool Server (`physicar_tools`)
 
-FastAPI service (`physicar_tools/tools_server.py`, loopback `127.0.0.1:9004`) serving the AI chat's Python tools: the bundled `robot.py` (Web API mirror) and `utils.py`, plus the student's `~/physicar_ws/agent/tools.py` (custom tools — installed by the PhysiCar panel). Launched by the bringup launch files with `respawn=True` — a crash or an intentional `/reload` comes back within a second, and a broken custom script never takes the server down (the last working module keeps serving while the import error is reported).
+FastAPI service (`physicar_tools/tools_server.py`, loopback `127.0.0.1:9004`) serving the AI chat's Python tools: the bundled `robot.py` (Web API mirror) and `utils.py`, plus the student's `~/physicar_ws/agent/tools.py` (custom tools — installed by the PhysiCar panel). Launched by the bringup launch files with `respawn=True` — a crash or an intentional `/reload` comes back within a second, and a broken custom script never takes the server down (the last working module keeps serving while the import error is reported). Reachable from this machine only (nginx `/physicar-ext/` is loopback-only; code-server's port proxy is refused for ports 8000 and 9004); like the Web API it refuses a request whose `Origin` names another site.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -153,9 +157,9 @@ Built-in tools (`robot.py` → `robot_*`, `utils.py` → `utils_*`; the docstrin
 |------|------|
 | `robot_states` | `GET /states` — the full state snapshot (`include` keeps only the listed keys) |
 | `robot_odom`, `robot_battery`, `robot_imu`, `robot_lidar`, `robot_camera` | The sensor GETs 1:1 (`robot_camera` returns the JPEG as an image) |
-| `robot_speed`, `robot_steering`, `robot_camera_pan`, `robot_camera_tilt` | Read without `value`, set with it — radians, m/s, the endpoint's contract (`robot_speed` with `duration` blocks until the drive ends) |
+| `robot_speed`, `robot_steering`, `robot_camera_pan`, `robot_camera_tilt` | Read without `value`, set with it — radians, m/s, the endpoint's contract (`robot_speed` with `duration` blocks until the drive ends; with `wait=false` it returns at once and the robot keeps driving — a later `wait=false` call without `duration` changes the speed and keeps the end, `notify=true` wakes the chat when the drive ends by itself) |
 | `robot_audio_play`, `robot_audio_stop`, `robot_audio_volume`, `robot_audio` | `/audio/play`, `/audio/stop`, `/audio/volume` (an item with `id`, the master without), `/audio` |
-| `robot_info` | `GET /info` plus the checkout's `VERSION` file — mode, generation (number + key), robot software version, hardware/software/physical summary, serial |
+| `robot_info` | `GET /info` plus the checkout's `VERSION` file — mode, generation (number + key), robot software version, the hardware's part kinds (no brand or model names), software/physical summary, serial |
 | `robot_odom_reset` | `POST /odom/reset` — zero the odometry (laser odometry + EKF) after the real robot was lifted and set down somewhere else, or to make the current spot the origin (the simulator does it by itself after a teleport) |
 | `robot_restart` | `POST /api/restart` behind `confirm=true` (without it: what it would do) — restarts the robot software; running programs lose the robot, the tool server restarts with it |
 | `utils_sleep`, `utils_music_search`, `utils_wake_reserve`, `utils_wake_status`, `utils_wake_cancel` | Timed sequences, iTunes previews, wake tickets (reserve / state / withdraw) |

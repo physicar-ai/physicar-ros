@@ -110,7 +110,7 @@ class CalibrationReverseRequest(BaseModel):
 
 
 class CalibrationSpeedGainRequest(BaseModel):
-    speed_gain: float  # 0.1 ~ 5.0
+    speed_gain: float  # 0.5 ~ 2.0
 
 
 @router.get("/kiosk/calibration")
@@ -221,10 +221,10 @@ async def set_calibration_reverse(request: CalibrationReverseRequest):
 @router.post("/kiosk/calibration/speed_gain")
 async def set_calibration_speed_gain(request: CalibrationSpeedGainRequest):
     """
-    Set per-car speed gain (0.1 ~ 5.0).
+    Set per-car speed gain (0.5 ~ 2.0).
     """
-    if not 0.1 <= request.speed_gain <= 5.0:
-        raise HTTPException(status_code=400, detail="speed_gain must be between 0.1 and 5.0")
+    if not 0.5 <= request.speed_gain <= 2.0:
+        raise HTTPException(status_code=400, detail="speed_gain must be between 0.5 and 2.0")
 
     try:
         bridge = get_ros_bridge()

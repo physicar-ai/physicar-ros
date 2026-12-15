@@ -29,7 +29,6 @@ The following run identically to the real robot:
 Provided by the simulator (in place of physicar_driver and the camera):
   - /speed + /steering → /cmd_vel (inverse Ackermann)
   - /battery_state (always full: 8.4V, 100%, 1Hz)
-  - /servo/commands subscriber (dummy — no hardware)
   - /camera/image_raw/compressed
 
 Audio in SIM:
@@ -40,7 +39,7 @@ Audio in SIM:
 Topic parity — ALL topics available in both real and SIM modes:
   /speed, /steering, /camera/pan, /camera/tilt, /audio,
   /imu, /camera/image_raw/compressed, /scan, /scan_filtered, /odom, /clock,
-  /joint_states, /battery_state, /servo/commands
+  /joint_states, /battery_state
 """
 
 import os

@@ -235,9 +235,10 @@ const CTRL = {
   },
 
   // ─── Command Sending ──────────────────────────────────────
-  // pan/tilt start at the stick's rest position: nothing goes to the camera until the LOOK stick
-  // moves (null made every page load send 0/0 and pull the camera off an aim set elsewhere)
-  _lastSent: { speed: null, steer: null, pan: 0, tilt: 0 },
+  // Everything starts at the sticks' rest position: nothing is sent until a stick (or an arrow
+  // key) moves. null made every page load send 0/0 — pulling the camera off an aim set
+  // elsewhere and stopping a drive this page does not own (e.g. POST /speed with duration).
+  _lastSent: { speed: 0, steer: 0, pan: 0, tilt: 0 },
 
   _sendCommands() {
     // Only send if Control page is active
@@ -307,7 +308,7 @@ const CTRL = {
   // ── Transport ──
   // Drive (speed/steering): WS /speed/stream + /steering/stream — a whole
   //   driving session costs one request through tunnels/proxies, and the
-  //   server zeroes the value when the socket drops (dead-man switch).
+  //   server zeroes a non-zero value when the socket drops (dead-man switch).
   //   Falls back to the documented POST endpoints when the WS isn't up
   //   (same behavior, just more requests).
   // Camera (pan/tilt): occasional input — plain POST is enough, no stream.
@@ -320,13 +321,14 @@ const CTRL = {
       const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://')
                                + location.host + path + '/stream');
       ws.onopen = () => {
-        // Right after (re)connecting: the server dead-man may have zeroed the
-        // value during the drop — invalidate the on-change filter so the next
-        // tick force-resends the current value. (Otherwise holding the joystick
-        // steady across a reconnect means the value "never changed" and would
-        // never be sent again.)
-        if (path === '/speed') this._lastSent.speed = NaN;
-        if (path === '/steering') this._lastSent.steer = NaN;
+        // Right after (re)connecting while this page drives: the server dead-man
+        // may have zeroed the value during the drop — invalidate the on-change
+        // filter so the next tick force-resends the current value. (Otherwise
+        // holding the joystick steady across a reconnect means the value "never
+        // changed" and would never be sent again.) A page at rest sends nothing:
+        // a 0 would stop a drive it does not own.
+        if (path === '/speed' && this._lastSent.speed !== 0) this._lastSent.speed = NaN;
+        if (path === '/steering' && this._lastSent.steer !== 0) this._lastSent.steer = NaN;
       };
       ws.onclose = () => {
         if (this._streams[path] === ws) delete this._streams[path];

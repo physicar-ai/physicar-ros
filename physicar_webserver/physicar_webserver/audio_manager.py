@@ -39,6 +39,7 @@ import uuid
 import wave
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 from physicar_webserver.sim import is_sim_mode
 
@@ -167,7 +168,8 @@ class AudioManager:
         if item.loop:
             cmd.append("--loop-file=inf")
         cmd += (extra or [])
-        cmd.append(src)
+        # "--": the source is never an mpv option ("-" = stdin, as before)
+        cmd += [src] if src == "-" else ["--", src]
         stdin = subprocess.PIPE if src == "-" else subprocess.DEVNULL
         item.proc = subprocess.Popen(
             cmd, stdin=stdin,
@@ -205,6 +207,8 @@ class AudioManager:
             self.stop_all()
 
         if url:
+            if urlsplit(url).scheme not in ("http", "https"):
+                raise ValueError("url must be an http:// or https:// address")
             item = _Item("url", url, volume, loop)
             src = url
         elif path:
@@ -396,8 +400,9 @@ class AudioManager:
         if shutil.which("ffprobe"):
             try:
                 out = subprocess.run(
+                    # absolute path: never read as an ffprobe option
                     ["ffprobe", "-v", "quiet", "-show_entries", "format=duration",
-                     "-of", "csv=p=0", str(path)],
+                     "-of", "csv=p=0", str(path.absolute())],
                     capture_output=True, text=True, timeout=5,
                 )
                 return round(float(out.stdout.strip()), 2)

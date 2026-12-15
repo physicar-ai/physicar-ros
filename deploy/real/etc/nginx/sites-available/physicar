@@ -98,6 +98,33 @@ map $http_upgrade $connection_upgrade {
     ""      close;
 }
 
+# A browser request from a page of another site: its Origin host is neither
+# the Host nor the X-Forwarded-Host (the rule of the web server, main.py).
+# noVNC's websockify accepts any Origin, so /vnc/ checks it here.
+# The robot's own names. A page under any other name that resolves to the
+# robot (DNS rebinding) would be same-origin with itself and pass the Origin
+# rule, so the default server answers only these (403 otherwise; /health is
+# open to every name). An IP address always counts: rebinding needs a name.
+#   real.physicar.ai, <x>.preview.physicar.ai  hotspot DNS (physicar.sh) and the LE block
+#   <host name>, <host name>.local, physicar.local  mDNS / hotspot DNS (physicar.sh)
+#   localhost  the rear screen, scripts and tools on the robot
+map "$host#$hostname" $pc_own_host {
+    default                                     0;
+    "~*^real\.physicar\.ai#"                    1;
+    "~*^[a-z0-9-]+\.preview\.physicar\.ai#"     1;
+    "~*^(localhost|physicar\.local)#"            1;
+    "~*^([^#]+?)(\.local)?#\1$"                  1;
+    "~^[0-9]{1,3}(\.[0-9]{1,3}){3}#"             1;
+    "~^\[[0-9a-fA-F:.]+\]#"                      1;
+}
+
+map "$http_origin#$host#$http_x_forwarded_host" $pc_foreign_origin {
+    "~^#"                                                                           0;   # no Origin
+    "~*^https?://(\[[^\]]*\]|[^/:#\[]+)(:[0-9]+)?#\1#"                         0;   # = Host
+    "~*^https?://(\[[^\]]*\]|[^/:#\[]+)(:[0-9]+)?#[^#]*#\s*\1(:[0-9]+)?\s*(,.*)?$" 0;   # = X-Forwarded-Host
+    default                                                                         1;
+}
+
 # ── Authentication ──
 
 # IP-based exemption (trusted networks)
@@ -158,6 +185,18 @@ map "$cert_by_cookie$cert_by_skip" $cert_ok {
     default  0;
 }
 
+# ── Certificate carried by a browser (POST /network/cert-offer) ──
+# A browser that visited physicar.ai while online keeps the current certificate
+# of real.physicar.ai in cookies (Domain=physicar.ai, Path=/network/cert-offer)
+# and offers it here; the web server and physicar.sh decide whether it is
+# installed (physicar_webserver/cert_offer.py, install_offered_cert). nginx only
+# has to let the request in: its Cookie line is about 5 KB today and nginx
+# refuses a header line above 8 KB by default, so both server blocks allow
+# 16 KB. The limit cannot be set for one location: the header is read before a
+# location is chosen. The buffers are only allocated for a request that needs
+# them. /internet makes the offer before it asks for internet; the workbench
+# page makes it once per load (/__cert-offer.js, real.physicar.ai block).
+
 # ─────────────────────────────────────────────────────────────────────────
 # Default server block — self-signed cert.
 # Catches physicar.local, hostname.local, raw IP, anything not matching
@@ -188,11 +227,24 @@ server {
     access_log /var/log/nginx/access.log combined if=$pc_log;
 
     client_max_body_size 500M;
+    large_client_header_buffers 4 16k;   # certificate carried by a browser (see above the server blocks)
 
 
     ssl_certificate /etc/nginx/ssl/physicar.crt;
     ssl_certificate_key /etc/nginx/ssl/physicar.key;
     ssl_protocols TLSv1.2 TLSv1.3;
+
+    # code-server's domain proxy (--proxy-domain preview.physicar.ai, keyed on
+    # the Host header, so on every server block) would reach the loopback-only
+    # web server (:8000) and tool server (:9004), or come back into this nginx
+    # from 127.0.0.1 (:80, :443) where /physicar-ext/ is open. Other ports (a
+    # student's own servers) stay open. Same in the LE block.
+    if ($host ~* "^0*(80|443|8000|9004)\.preview\.physicar\.ai$") { return 403; }
+
+    # Only the robot's own names (map above); /health for any.
+    set $pc_host_ok $pc_own_host;
+    if ($uri = "/health") { set $pc_host_ok 1; }
+    if ($pc_host_ok = 0) { return 403; }
 
     # Force HTTPS for non-localhost HTTP requests (browsers only).
     # localhost/127.0.0.1 stays on HTTP so kiosk Chromium and container
@@ -351,6 +403,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;   # not the client's: code-server routes its domain proxy by it
         proxy_set_header Upgrade $http_upgrade;
         # strip permessage-deflate offers: CF edge (h2 WS) mangles compressed
         # frames -> "Invalid frame header" in browsers; payloads are tiny anyway
@@ -382,6 +435,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;   # not the client's: code-server routes its domain proxy by it
         proxy_set_header Connection "";
     }
 
@@ -404,6 +458,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;   # not the client's: code-server routes its domain proxy by it
         proxy_set_header Upgrade $http_upgrade;
         # strip permessage-deflate offers: CF edge (h2 WS) mangles compressed
         # frames -> "Invalid frame header" in browsers; payloads are tiny anyway
@@ -457,6 +512,8 @@ server {
     }
 
     location /vnc/ {
+        # the desktop's WebSocket: not for a page of another site (map above)
+        if ($pc_foreign_origin) { return 403; }
         if ($auth_ok = 0) {
             return 302 /login?next=$uri;
         }
@@ -489,6 +546,16 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header Connection "";
+    }
+
+    # code-server's port proxy (/proxy/<port>/, /absproxy/<port>/) would reach
+    # the web server (:8000) and the tool server (:9004) around the rules above,
+    # or come back into this nginx from 127.0.0.1 (:80, :443), where
+    # /physicar-ext/ is open. code-server reads the port with parseInt (leading
+    # zeros, trailing junk) and matches the path case-insensitively. Other
+    # ports stay open.
+    location ~* ^/(abs)?proxy/[^/0-9]*0*(80|443|8000|9004)(?![0-9]) {
+        return 403;
     }
 
     # ── MyApp (:5000) ──
@@ -641,12 +708,17 @@ server {
     absolute_redirect off;
 
     client_max_body_size 500M;
+    large_client_header_buffers 4 16k;   # certificate carried by a browser (see above the server blocks)
 
 
     ssl_certificate /etc/nginx/ssl/le.crt;
     ssl_certificate_key /etc/nginx/ssl/le.key;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ecdh_curve prime256v1;
+
+    # code-server's domain proxy to the web server / tool server (see the
+    # default block).
+    if ($host ~* "^0*(80|443|8000|9004)\.preview\.physicar\.ai$") { return 403; }
 
     # ── Public (no auth) ──
 
@@ -706,6 +778,15 @@ server {
         default_type text/html;
     }
 
+    # Offers the certificate this browser carries from physicar.ai, once per
+    # load of the workbench page (see "Certificate carried by a browser").
+    # Only this block: those cookies are sent to *.physicar.ai names only.
+    location = /__cert-offer.js {
+        add_header Cache-Control "no-store";
+        alias /opt/physicar/src/physicar-ros/physicar_webserver/static/js/cert-offer.js;
+        default_type text/javascript;
+    }
+
     location = /health {
         proxy_pass http://fastapi_backend;
         proxy_http_version 1.1;
@@ -743,10 +824,11 @@ server {
             rewrite ^ /?folder=/home/physicar/physicar_ws break;
         }
 
-        # One workbench tab per browser: add the tab script to the page.
+        # One workbench tab per browser: add the tab script to the page, and
+        # the script that offers the certificate this browser carries.
         # sub_filter only sees an uncompressed body.
         proxy_set_header Accept-Encoding "";
-        sub_filter '<head>' '<head><script src="/__one-tab.js"></script>';
+        sub_filter '<head>' '<head><script src="/__one-tab.js"></script><script src="/__cert-offer.js" defer></script>';
         sub_filter_once on;
 
         proxy_pass http://code_web;
@@ -755,6 +837,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;   # not the client's: code-server routes its domain proxy by it
         proxy_set_header Upgrade $http_upgrade;
         # strip permessage-deflate offers: CF edge (h2 WS) mangles compressed
         # frames -> "Invalid frame header" in browsers; payloads are tiny anyway
@@ -786,6 +869,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;   # not the client's: code-server routes its domain proxy by it
         proxy_set_header Connection "";
     }
 
@@ -799,6 +883,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;   # not the client's: code-server routes its domain proxy by it
         proxy_set_header Upgrade $http_upgrade;
         # strip permessage-deflate offers: CF edge (h2 WS) mangles compressed
         # frames -> "Invalid frame header" in browsers; payloads are tiny anyway
@@ -852,6 +937,8 @@ server {
     }
 
     location /vnc/ {
+        # the desktop's WebSocket: not for a page of another site (map above)
+        if ($pc_foreign_origin) { return 403; }
         if ($auth_ok = 0) {
             return 302 /login?next=$uri;
         }
@@ -884,6 +971,16 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header Connection "";
+    }
+
+    # code-server's port proxy (/proxy/<port>/, /absproxy/<port>/) would reach
+    # the web server (:8000) and the tool server (:9004) around the rules above,
+    # or come back into this nginx from 127.0.0.1 (:80, :443), where
+    # /physicar-ext/ is open. code-server reads the port with parseInt (leading
+    # zeros, trailing junk) and matches the path case-insensitively. Other
+    # ports stay open.
+    location ~* ^/(abs)?proxy/[^/0-9]*0*(80|443|8000|9004)(?![0-9]) {
+        return 403;
     }
 
     # ── MyApp (:5000) ──

@@ -22,8 +22,13 @@ calling them. Stopping the car is robot_speed(value=0) (or the duration
 auto-stop).
 """
 import base64
+import http.client
 import json
+import math
 import os
+import select
+import threading
+import time
 
 from typing import Annotated
 
@@ -139,7 +144,7 @@ def info():
         "mode: {}".format(d.get("mode", "unknown")),
         "generation: {} (key {})".format(generation, key),
         "robot software: {} {}".format(repo, version),
-        "hardware: " + _kv(d.get("hardware")),
+        "hardware parts: " + (", ".join(sorted((d.get("hardware") or {}).keys())) or "-") + " (describe them by function and spec, never by brand or model)",
         "software: " + _kv(d.get("software")),
         "physical: " + _kv(d.get("physical")),
         "serial: " + (d.get("serial") or "-"),
@@ -175,6 +180,8 @@ def lidar(
 ):
     """GET /lidar — 360° LiDAR distance scan. Returns angle→distance(m).
     0°=front, +90°=left, -90°=right, 180°=rear. Range 0.15m~16m.
+    Sectors: front -45..45, left 45..135, right -135..-45, rear beyond ±135
+    (130 is rear-left). Straight ahead = the "0" key.
     """
     r = requests.get("http://localhost/lidar", params={"step": step}, timeout=10)
     r.raise_for_status()
@@ -199,9 +206,102 @@ def camera(
     return tool_call_output_contents
 
 
+# The drive started with robot_speed(wait=false): a later call with wait=false and no duration changes
+# its speed and keeps this end. "token" = the call that owns it; any other speed command, a newer
+# wait=false drive, or the drive's own end (or its replacement from outside: Stop, the App, a script —
+# the server answers "superseded") gives it up.
+_bg_drive = {"token": 0, "end": 0.0}   # end: time.monotonic() at which the drive stops by itself
+_bg_lock = threading.Lock()
+
+
+def _bg_finish(conn, wid, token):
+    """Daemon thread of a wait=false drive: the server answers when the drive ends ('stopped') or when
+    a newer command replaced it ('superseded'); the wake fires only on 'stopped'."""
+    outcome = None
+    try:
+        outcome = json.loads(conn.getresponse().read() or b"{}").get("message")
+    except Exception:
+        pass
+    finally:
+        conn.close()
+    if wid:
+        import pcwake
+        if outcome == "stopped":
+            pcwake.redeem(wid, "ended at the end of its duration")
+        else:
+            pcwake.cancel(wid)
+    with _bg_lock:
+        if _bg_drive["token"] == token:   # nothing newer from this tool: the drive is over
+            _bg_drive["end"] = 0.0
+
+
+def _drive_in_background(value, duration, notify):
+    """robot_speed(wait=false): POST /speed {value, duration} on its own connection and return once the
+    server holds the drive. The server keeps it alive and stops it at the end even when nobody waits
+    for the answer, and any newer speed command supersedes it (physicar_webserver routers/hw.py)."""
+    if not math.isfinite(value):
+        raise ValueError("value must be a finite number")
+    now = time.monotonic()
+    if duration is None:
+        with _bg_lock:
+            remain = _bg_drive["end"] - now
+        if remain <= 0.2:
+            raise RuntimeError("no drive started with wait=false is running - give a duration")
+        duration = remain
+    dur = float(duration)
+    if not 0 < dur <= 600:
+        raise ValueError("duration must be more than 0 and at most 600 seconds")
+    wid = None
+    if notify:
+        import pcwake
+        wid = pcwake.reserve("The drive at {:g} m/s you started with wait=false has ended.".format(value))
+    conn = http.client.HTTPConnection("localhost", 80, timeout=dur + 15)
+    try:
+        conn.request("POST", "/speed", body=json.dumps({"value": value, "duration": dur}),
+                     headers={"Content-Type": "application/json"})
+        # A held drive is answered only when it ends; an answer right away is a refusal
+        # (bridge not ready, a bad value) or a drive shorter than this wait.
+        answered = select.select([conn.sock], [], [], 0.1)[0]
+        if answered:
+            resp = conn.getresponse()
+            status, text = resp.status, resp.read().decode("utf-8", "replace")
+    except BaseException:
+        conn.close()
+        if wid:
+            import pcwake
+            pcwake.cancel(wid)
+        raise
+    if answered:
+        conn.close()
+        if wid:
+            import pcwake
+            pcwake.cancel(wid)
+        try:
+            d = json.loads(text)
+        except ValueError:
+            d = None
+        if status >= 400:
+            raise RuntimeError("POST /speed answered {}: {}".format(status, text[:500]))
+        if not isinstance(d, dict):
+            raise RuntimeError("the robot's Web API did not answer (the robot software may be restarting) - try again in a little while")
+        if not d.get("success"):
+            raise RuntimeError("the robot did not take the speed command: " + text[:500])
+        return [{"type": "text", "text": text}]   # ended or replaced already: nothing runs in the background
+    with _bg_lock:
+        _bg_drive["token"] += 1
+        token = _bg_drive["token"]
+        _bg_drive["end"] = now + dur
+    threading.Thread(target=_bg_finish, args=(conn, wid, token), daemon=True).start()
+    return [{"type": "text", "text": json.dumps({
+        "driving_mps": value, "seconds": round(dur, 1), "wake_id": wid,
+        "note": "the robot keeps driving; robot_speed(value=0) stops it; robot_speed(value=..., wait=false) changes its speed"})}]
+
+
 def speed(
     value: Annotated[float, Field(description="Speed in m/s (-3..3, +=forward). 0 stops the robot. Omit to read the current speed.")] = None,
-    duration: Annotated[float, Field(description="Seconds to keep the command alive, up to 600 (with value only; above 600 → HTTP 422). The server publishes 0 at the end and this call BLOCKS until the drive finishes.")] = None,
+    duration: Annotated[float, Field(description="Seconds to keep the command alive, up to 600 (with value only; above 600 → HTTP 422). The server publishes 0 at the end and this call BLOCKS until the drive finishes (unless wait=false).")] = None,
+    wait: Annotated[bool, Field(description="With duration: true (default) = this call returns when the drive has ended; false = it returns at once and the robot keeps driving. With wait=false and no duration while such a drive runs: change its speed and keep its end time.")] = True,
+    notify: Annotated[bool, Field(description="With wait=false: wake this chat when the drive ends by itself (not when a newer command, Stop or the end of a voice session replaced it).")] = False,
 ):
     """Speed in m/s. Without value: GET /speed reads the current speed. With
     value: POST /speed {value, duration?} — WITHOUT duration the command
@@ -210,12 +310,21 @@ def speed(
     drive completes, so you can chain the next action directly. e.g. forward
     2s then look: robot_speed(value=1, duration=2) → robot_camera() ·
     emergency stop: robot_speed(value=0).
+    Long drive without holding the conversation:
+    robot_speed(value=0.3, duration=20, wait=false) returns at once;
+    "faster" while it drives: robot_speed(value=0.5, wait=false) (same end);
+    stop: robot_speed(value=0).
     """
+    if value is not None and float(value) != 0 and wait in (False, 0, "false", "False", "0"):
+        return _drive_in_background(float(value), duration, notify in (True, 1, "true", "True", "1"))
     if value is None:
         if duration is not None:
             raise RuntimeError("duration requires value")
         r = requests.get("http://localhost/speed", timeout=10)
     else:
+        with _bg_lock:   # any other speed command takes over from a drive started with wait=false
+            _bg_drive["token"] += 1
+            _bg_drive["end"] = 0.0
         body = {"value": float(value)}
         if duration is not None and float(value) != 0:
             body["duration"] = float(duration)
@@ -284,7 +393,7 @@ def camera_tilt(
 
 
 def audio_play(
-    url: Annotated[str, Field(description="Audio file URL.")] = None,
+    url: Annotated[str, Field(description="Audio file URL (http/https).")] = None,
     path: Annotated[str, Field(description="Audio file path on this machine.")] = None,
     data: Annotated[str, Field(description="Base64-encoded audio file.")] = None,
     format: Annotated[str, Field(description="Container hint for data, e.g. 'mp3', 'wav', 'ogg' (default mp3; only used with data).")] = None,

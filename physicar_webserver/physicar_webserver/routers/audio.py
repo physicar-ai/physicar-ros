@@ -19,11 +19,13 @@ Audio router — command-based playback (see audio_manager.py).
 
 import asyncio
 import json
+import math
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from physicar_webserver.audio_manager import audio_manager
 
@@ -61,7 +63,10 @@ async def play(req: PlayRequest):
     if len(sources) != 1:
         raise HTTPException(400, "exactly one of url / path / data is required")
     try:
-        result = audio_manager.play(
+        # off the event loop: decoding `data`, writing it and probing its
+        # length (ffprobe, up to 5 s) would freeze every stream meanwhile
+        result = await run_in_threadpool(
+            audio_manager.play,
             url=req.url, path=req.path, data=req.data, fmt=req.format,
             volume=req.volume, loop=req.loop, replace=req.replace,
         )
@@ -169,12 +174,14 @@ async def stream(ws: WebSocket):
 
     Query params: sample_rate (default 24000 — OpenAI Realtime), channels
     (default 1), volume (0..1). A JSON text frame {"volume": v} adjusts
-    volume mid-stream.
+    volume mid-stream. A volume that is not a finite number is ignored.
     """
     await ws.accept()
     sample_rate = int(ws.query_params.get("sample_rate", 24000))
     channels = int(ws.query_params.get("channels", 1))
     vol = float(ws.query_params.get("volume", 1.0))
+    if not math.isfinite(vol):
+        vol = 1.0   # as if not given (NaN would be clamped to full volume)
 
     item_id = audio_manager.stream_open(sample_rate, channels, vol)
     await ws.send_json({"id": item_id, "sample_rate": sample_rate, "channels": channels})
@@ -192,7 +199,9 @@ async def stream(ws: WebSocket):
                 try:
                     cmd = json.loads(msg["text"])
                     if "volume" in cmd:
-                        audio_manager.set_volume(item_id, float(cmd["volume"]))
+                        v = float(cmd["volume"])
+                        if math.isfinite(v):   # NaN / Infinity: ignored
+                            audio_manager.set_volume(item_id, v)
                 except (ValueError, TypeError):
                     pass
     except WebSocketDisconnect:

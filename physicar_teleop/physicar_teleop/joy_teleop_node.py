@@ -507,6 +507,11 @@ class JoyTeleopNode(Node):
                     self.get_logger().warning(
                         '/joy stale > 0.5s — releasing drive/camera engagement'
                     )
+                if self._drive_engaged:
+                    # Same as "Released" below: emit one zero, or the car keeps
+                    # its last speed until the driver's command watchdog expires.
+                    self.pub_speed.publish(Float64(data=0.0))
+                    self.pub_steer.publish(Float64(data=0.0))
                 self._drive_engaged = False
                 self._camera_engaged = False
                 self._publish_status()

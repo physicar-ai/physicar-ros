@@ -73,7 +73,9 @@ do_build() {
     # rebuild self-heals at the next boot instead of crash-looping on
     # imports of not-yet-installed modules (real incident 2026-09-05).
     if [ $exit_code -eq 0 ]; then
+        sync   # the build first: a stamp on disk without it would hide a truncated install
         git -C "$PHYSICAR_ROS_DIR" rev-parse HEAD > "$PHYSICAR_WS/install/.physicar-head" 2>/dev/null || true
+        sync
     fi
 
     source "$PHYSICAR_WS/install/setup.bash"

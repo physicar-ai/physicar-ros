@@ -117,7 +117,7 @@ fi
 
 # ── Read existing config values ──
 _ssid=$(grep -m1 '^ssid=' "$HOTSPOT_FILE" | cut -d= -f2)
-_psk=$(grep -m1 '^psk=' "$HOTSPOT_FILE" | cut -d= -f2)
+_psk=$(grep -m1 '^psk=' "$HOTSPOT_FILE" | cut -d= -f2-)   # verbatim (key-file escaped; may hold '=')
 _uuid=$(grep -m1 '^uuid=' "$HOTSPOT_FILE" | cut -d= -f2)
 : "${_uuid:=$(cat /proc/sys/kernel/random/uuid)}"
 

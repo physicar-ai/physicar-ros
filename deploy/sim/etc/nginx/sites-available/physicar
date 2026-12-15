@@ -31,6 +31,16 @@ map $http_upgrade $connection_upgrade {
     ""      close;
 }
 
+# A browser request from a page of another site: its Origin host is neither
+# the Host nor the X-Forwarded-Host (the rule of the web server, main.py).
+# noVNC's websockify accepts any Origin, so /vnc/ checks it here.
+map "$http_origin#$host#$http_x_forwarded_host" $pc_foreign_origin {
+    "~^#"                                                                           0;   # no Origin
+    "~*^https?://(\[[^\]]*\]|[^/:#\[]+)(:[0-9]+)?#\1#"                         0;   # = Host
+    "~*^https?://(\[[^\]]*\]|[^/:#\[]+)(:[0-9]+)?#[^#]*#\s*\1(:[0-9]+)?\s*(,.*)?$" 0;   # = X-Forwarded-Host
+    default                                                                         1;
+}
+
 server {
     # sndbuf: cap the kernel send buffer so a congested client link cannot
     # queue seconds of stale camera/lidar frames for in-order replay — the
@@ -100,6 +110,16 @@ server {
         proxy_set_header Connection "";
     }
 
+    # code-server's port proxy (/proxy/<port>/, /absproxy/<port>/) would reach
+    # the loopback-only web server (:8000, incl. /evaluation/) and tool server
+    # (:9004) from the browser, or come back into this nginx from 127.0.0.1
+    # (:80, :443), where /physicar-ext/ is open. code-server reads the port with
+    # parseInt (leading zeros, trailing junk) and matches the path
+    # case-insensitively. Other ports (a student's own servers) stay open.
+    location ~* ^/(abs)?proxy/[^/0-9]*0*(80|443|8000|9004)(?![0-9]) {
+        return 403;
+    }
+
 
     # ── noVNC (/vnc) ──
 
@@ -135,6 +155,8 @@ server {
     }
 
     location /vnc/ {
+        # the desktop's WebSocket: not for a page of another site (map above)
+        if ($pc_foreign_origin) { return 403; }
         proxy_pass http://novnc_backend/;
         proxy_http_version 1.1;
         proxy_set_header Host $http_host;

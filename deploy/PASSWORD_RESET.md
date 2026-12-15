@@ -12,7 +12,9 @@ the ext4 root partition is not needed.
 1. Power off, remove the SD card, insert it into a computer, and open the
    **`system-boot`** partition.
 
-2. Append to **`user-data`** (`CHANGE_ME` = your new password, **8–63 ASCII chars**):
+2. Append to **`user-data`** (`CHANGE_ME` = your new password, **8–63 characters**;
+   here use only letters, digits and `-_.@+` — the file's quoting breaks on others. Any
+   other password can be set from the console afterwards):
 
    ```yaml
    chpasswd:
@@ -22,7 +24,7 @@ the ext4 root partition is not needed.
          password: "CHANGE_ME"
          type: text
    bootcmd:
-     - [ sh, -c, "install -d -o physicar -g physicar /opt/physicar/userdata; printf 'CHANGE_ME' > /opt/physicar/userdata/password; chown physicar:physicar /opt/physicar/userdata/password; date > /boot/firmware/recover-ran.txt 2>/dev/null || true" ]
+     - [ sh, -c, "install -d -o physicar -g physicar /opt/physicar/userdata; printf '%s' 'CHANGE_ME' > /opt/physicar/userdata/password; chown physicar:physicar /opt/physicar/userdata/password; date > /boot/firmware/recover-ran.txt 2>/dev/null || true" ]
    ```
 
 3. **`meta-data`** — change `instance-id` to any new value:
@@ -47,10 +49,19 @@ the ext4 root partition is not needed.
 
    The hotspot (`physicar-XXXX`) password becomes the same value.
 
+6. **Remove the blocks again.** `bootcmd` runs at every boot and writes this password
+   back each time: a password changed later in the console, or **Reset to Default**,
+   would silently return to it. Delete the `chpasswd:` and `bootcmd:` blocks you added
+   — from the card (`system-boot/user-data`) or on the robot:
+
+   ```bash
+   sudo nano /boot/firmware/user-data
+   ```
+
 ## Verify / revert
 
 - **If it didn't work**: re-open `system-boot` and check for `recover-ran.txt`.
   Present → it ran (check password/typos); absent → `instance-id` wasn't changed in
   both files.
 - **Back to the auto-generated password**: `sudo rm -f /opt/physicar/userdata/password && sudo reboot`
-  (and remove the blocks you added to `user-data`).
+  (with the blocks of step 6 removed — otherwise the boot writes the password back).

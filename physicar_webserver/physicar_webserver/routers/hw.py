@@ -18,11 +18,13 @@ All GET endpoints support:
 import asyncio
 import base64
 import json
+import math
 from typing import Optional
 
 from fastapi import APIRouter, Query, Request, HTTPException, WebSocket
 from fastapi.responses import StreamingResponse, Response, JSONResponse
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 from physicar_webserver.ros_bridge import get_ros_bridge
 from physicar_webserver.state_manager import get_state_manager
@@ -50,7 +52,10 @@ async def odom_reset():
 
 class SpeedRequest(BaseModel):
     """Speed control request."""
-    value: float = Field(..., description="Speed in m/s. Positive=forward, Negative=backward")
+    # allow_inf_nan=False: NaN / Infinity (Python's JSON takes them) → 422
+    value: float = Field(
+        ..., allow_inf_nan=False,
+        description="Speed in m/s. Positive=forward, Negative=backward")
     duration: Optional[float] = Field(
         None, gt=0.0, le=600.0,
         description="Seconds to hold this speed (kept alive by the server), then auto-stop. "
@@ -61,17 +66,23 @@ class SpeedRequest(BaseModel):
 
 class SteeringRequest(BaseModel):
     """Steering control request."""
-    value: float = Field(..., description="Steering angle in radians. Positive=left, Negative=right")
+    value: float = Field(
+        ..., allow_inf_nan=False,
+        description="Steering angle in radians. Positive=left, Negative=right")
 
 
 class PanRequest(BaseModel):
     """Camera pan control request."""
-    value: float = Field(..., description="Pan angle in radians. 0=center, Positive=left, Negative=right")
+    value: float = Field(
+        ..., allow_inf_nan=False,
+        description="Pan angle in radians. 0=center, Positive=left, Negative=right")
 
 
 class TiltRequest(BaseModel):
     """Camera tilt control request."""
-    value: float = Field(..., description="Tilt angle in radians. 0=level, Positive=up, Negative=down")
+    value: float = Field(
+        ..., allow_inf_nan=False,
+        description="Tilt angle in radians. 0=level, Positive=up, Negative=down")
 
 
 class ControlResponse(BaseModel):
@@ -127,7 +138,8 @@ async def get_state_summary(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    data = sm.get_all_states()
+    # off the event loop: the camera details can wait for a ROS service
+    data = await run_in_threadpool(sm.get_all_states)
     if include_list:
         data = {k: v for k, v in data.items() if k in include_list}
     return data
@@ -550,10 +562,12 @@ async def set_speed(request: SpeedRequest):
 # Used by the App page control UI: a whole driving session costs ONE request
 # through tunnels/proxies instead of 10/s.
 #
-# Dead-man switch: when a stream closes, its value is published as 0 — a dead
-# browser can never leave the robot driving. Only the drive axes
-# (speed/steering) get streams; camera pan/tilt is occasional input and the
-# plain POST is enough.
+# Dead-man switch: when a stream closes while its last value was not 0, the
+# value is published as 0 — a dead browser can never leave the robot driving.
+# A stream that last sent 0 (or nothing) stops nothing on close: it does not
+# own the drive (e.g. an idle page next to a POST /speed with duration). Only
+# the drive axes (speed/steering) get streams; camera pan/tilt is occasional
+# input and the plain POST is enough.
 
 def _make_control_stream(path: str, field: str, publish_name: str, zero_on_close: bool):
     async def _stream(ws: WebSocket):
@@ -561,7 +575,7 @@ def _make_control_stream(path: str, field: str, publish_name: str, zero_on_close
         bridge = get_ros_bridge()
         sm = get_state_manager()
         publish = getattr(bridge, publish_name)
-        sent = False
+        armed = False   # this stream's last value moves the car
         try:
             while True:
                 msg = await ws.receive()
@@ -574,16 +588,18 @@ def _make_control_stream(path: str, field: str, publish_name: str, zero_on_close
                     value = float(json.loads(text)["value"])
                 except (ValueError, KeyError, TypeError):
                     continue
+                if not math.isfinite(value):
+                    continue   # NaN / Infinity ("NaN", "nan", 1e999) is not a command
                 if field == "speed":
                     _bump_speed_gen()   # supersede an in-flight duration hold
                 _drive_gen[field] += 1
                 publish(value)
                 sm.update_cmd_state(**{field: value})
-                sent = True
+                armed = value != 0.0
         except Exception:
             pass
         finally:
-            if zero_on_close and sent:
+            if zero_on_close and armed:
                 gen = _drive_gen[field]
 
                 async def _deadman_zero():
