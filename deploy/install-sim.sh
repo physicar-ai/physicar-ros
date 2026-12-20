@@ -289,6 +289,8 @@ grep -q 'PIP_CONSTRAINT' /etc/environment 2>/dev/null || \
 export PIP_CONSTRAINT=/etc/pip/constraints.txt
 # Exact versions for this build only (deploy/pip-versions.txt, the same file for both
 # scripts). pip reads both files named in PIP_CONSTRAINT; later pip runs see only the ranges.
+# The value goes through `env`: a variable written on the sudo line itself is replaced by the one sudo reads from
+# /etc/environment (the line above), so pip got only the ranges (found in the image build of 2026-12-20, which was stopped for it).
 PIP_VERSIONS="$SCRIPT_DIR/pip-versions.txt"
 
 # CPU torch MUST come before ultralytics below: from the default index, ultralytics
@@ -299,10 +301,10 @@ PIP_VERSIONS="$SCRIPT_DIR/pip-versions.txt"
 # torchvision next to a CPU torch has no matching C++ ops ("operator torchvision::nms does not
 # exist" — lyrical canary 2026-10-17).
 echo "  Installing CPU torch + torchvision..."
-sudo -u physicar PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
+sudo -u physicar env PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
   'torch~=2.11' torchvision --index-url https://download.pytorch.org/whl/cpu
 
-sudo -u physicar PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
+sudo -u physicar env PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
   'physicar~=1.0' \
   'flask~=3.1' \
   'flask-cors~=4.0' \
@@ -316,7 +318,7 @@ sudo -u physicar PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3
   python-multipart watchdog pydantic starlette \
   'setuptools>=70,<82'
 
-sudo -u physicar PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
+sudo -u physicar env PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
   'onnx>=1.19,<2' \
   'onnxruntime>=1.25,<2' \
   'gymnasium~=1.0' \
@@ -335,7 +337,7 @@ sudo -u physicar PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3
 # grep -o 'pnnx==[0-9]*' ~/.local/lib/python3.14/site-packages/ultralytics/utils/export/ncnn.py
 # pnnx stays out of constraints.txt: ultralytics' own pip run honours it. Same as install-real.sh.
 echo "  Installing data libraries (scikit-learn/pandas) and YOLO extras (lap/onnxslim/pnnx)..."
-sudo -u physicar PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
+sudo -u physicar env PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
   'scikit-learn~=1.10' \
   'scipy~=1.18' \
   'pandas~=3.1' \
