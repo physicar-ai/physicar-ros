@@ -356,16 +356,19 @@ ln -sf "$DEPLOY_DIR/etc/pip/pip.conf" /etc/pip.conf
 grep -q 'PIP_CONSTRAINT' /etc/environment 2>/dev/null || \
   echo 'PIP_CONSTRAINT=/etc/pip/constraints.txt' >> /etc/environment
 export PIP_CONSTRAINT=/etc/pip/constraints.txt
+# Exact versions for this build only (deploy/pip-versions.txt, the same file for both
+# scripts). pip reads both files named in PIP_CONSTRAINT; later pip runs see only the ranges.
+PIP_VERSIONS="$SCRIPT_DIR/pip-versions.txt"
 
 # CPU torch (+ matching torchvision) MUST come before ultralytics below:
 # from the default index, ultralytics resolves the CUDA torch build and drags
 # in several GB of nvidia-* wheels a Pi can never use — and the later
 # 'torch~=2.11' request is then already "satisfied" by the CUDA build, so the
 # CPU wheel never lands (observed: torch 2.12.1+cu130 on a fresh install).
-sudo -u physicar PIP_CONSTRAINT=/etc/pip/constraints.txt python3 -m pip install --user \
+sudo -u physicar PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
   'torch~=2.11' torchvision --index-url https://download.pytorch.org/whl/cpu
 
-sudo -u physicar PIP_CONSTRAINT=/etc/pip/constraints.txt python3 -m pip install --user \
+sudo -u physicar PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
   'physicar~=1.0' \
   'flask~=3.1' \
   'flask-cors~=4.0' \
@@ -383,9 +386,9 @@ sudo -u physicar PIP_CONSTRAINT=/etc/pip/constraints.txt python3 -m pip install 
 # ── Deep learning stack (identical to install-sim.sh — digital twin:
 # student code must run unchanged on the robot). CPU-only torch wheel.
 echo "  Installing deep learning stack (torch/onnx/gymnasium/sb3)..."
-sudo -u physicar PIP_CONSTRAINT=/etc/pip/constraints.txt python3 -m pip install --user \
+sudo -u physicar PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
   'torch~=2.11' --index-url https://download.pytorch.org/whl/cpu
-sudo -u physicar PIP_CONSTRAINT=/etc/pip/constraints.txt python3 -m pip install --user \
+sudo -u physicar PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
   'onnx>=1.19,<2' \
   'onnxruntime>=1.25,<2' \
   'gymnasium~=1.0' \
@@ -397,6 +400,20 @@ sudo -u physicar PIP_CONSTRAINT=/etc/pip/constraints.txt python3 -m pip install 
   'ipykernel~=7.3' \
   'ipywidgets~=8.1' \
   'matplotlib~=3.10'
+
+# ── Data libraries + what ultralytics would otherwise pip-install at first use (offline it
+# cannot): tracking needs lap, ONNX export onnxslim, NCNN export pnnx at the exact version
+# ultralytics checks for. When a newer ultralytics moves that pin, move this one:
+# grep -o 'pnnx==[0-9]*' ~/.local/lib/python3.14/site-packages/ultralytics/utils/export/ncnn.py
+# pnnx stays out of constraints.txt: ultralytics' own pip run honours it. Same as install-sim.sh.
+echo "  Installing data libraries (scikit-learn/pandas) and YOLO extras (lap/onnxslim/pnnx)..."
+sudo -u physicar PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
+  'scikit-learn~=1.10' \
+  'scipy~=1.18' \
+  'pandas~=3.1' \
+  'lap~=0.5' \
+  'onnxslim~=0.1' \
+  'pnnx==20260526'
 
 # ── Jupyter kernel (PhysiCar AI) ──
 # VSCode/code-server spawns Jupyter kernels without a login shell, so the
@@ -766,6 +783,8 @@ chmod 440 /etc/sudoers.d/physicar
 ln -sf "$DEPLOY_DIR/etc/systemd/system/physicar.service" /etc/systemd/system/physicar.service
 ln -sf "$DEPLOY_DIR/etc/systemd/system/physicar-code.service" /etc/systemd/system/physicar-code.service
 ln -sf "$DEPLOY_DIR/etc/systemd/system/physicar-startup.service" /etc/systemd/system/physicar-startup.service
+mkdir -p /etc/systemd/system/system.slice.d
+ln -sf "$DEPLOY_DIR/etc/systemd/system/system.slice.d/50-physicar.conf" /etc/systemd/system/system.slice.d/50-physicar.conf
 
 # /opt/physicar symlink (services reference this path)
 if [[ "$PHYSICAR_WS" != "/opt/physicar" ]]; then

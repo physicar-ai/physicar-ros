@@ -124,12 +124,15 @@ async def run(req: RunRequest):
     async with _lock:
         if _alive():
             raise HTTPException(status_code=409, detail="already running")
-        # bash -lc — a login shell, so ~ expansion and the ROS environment (bashrc)
-        # are set up exactly like the student's terminal, and the SAME cwd as that
-        # terminal: the workspace root (so `python3 run.py` means ~/physicar_ws/run.py).
+        # bash -lc — a login shell (~ expands) in the SAME cwd as the student's terminal:
+        # the workspace root (so `python3 run.py` means ~/physicar_ws/run.py). The environment
+        # is the web server's own (env= below): ~/.bashrc stops at its interactive check here.
         # Own session → the whole tree can be killed as a group.
+        # What the student runs, as in the terminal (deploy/sim/supervisord.conf, code-server): this
+        # process is a child of the robot's web server and would otherwise inherit the robot's
+        # priority — nice 10 and oom_score_adj 1000 instead (nice and choom exec into bash: same pid).
         proc = await asyncio.create_subprocess_exec(
-            "bash", "-lc", command,
+            "nice", "-n", "10", "choom", "-n", "1000", "--", "bash", "-lc", command,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             start_new_session=True, cwd=os.path.expanduser("~/physicar_ws"),
             env={**os.environ, "PYTHONUNBUFFERED": "1"})   # prints reach the run log at once — no -u in the student's command

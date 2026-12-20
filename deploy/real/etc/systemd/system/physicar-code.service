@@ -29,6 +29,16 @@ ExecStart=/usr/local/bin/code-server \
 # restart. This is an appliance; the editor must simply always be up.
 Restart=always
 RestartSec=3
+# The student's side: under contention the robot's programs (physicar.service, nginx, the network,
+# all at the default weight 100) run first. When memory runs out the kernel kills by oom_score_adj,
+# in three tiers: the robot's programs 0 < the editor 500 (this unit; inherited by its helpers and
+# the panel agent's tools) < what the student runs 1000 (each terminal raises itself in
+# bashrc-append; the startup program in physicar-startup.service). Measured 2026-12-19 on a Pi 5 with 8 busy
+# student processes: camera fetch p99 28 -> 11 ms, no picture missed, /states p99 38 -> 17 ms; the
+# student's own work -4 %, the tutorial training (YOLO's own threads) +4 % time. Weights only act
+# when the CPU is full: an idle robot leaves the student every core.
+CPUWeight=20
+OOMScoreAdjust=500
 
 [Install]
 WantedBy=multi-user.target

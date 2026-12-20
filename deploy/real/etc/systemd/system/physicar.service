@@ -17,6 +17,11 @@ ExecStart=/opt/physicar/src/physicar-ros/deploy/real/physicar.sh
 RemainAfterExit=yes
 TimeoutStartSec=0
 TimeoutStopSec=3
+# The robot's memory is never taken for others (no reclaim, no swap of its pages) up to its own size
+# (1.0 GB measured 2026-12-19: drivers, camera, lidar, web server, desktop). The same on every board:
+# it is what this software needs, not a share of the RAM. Works only together with the same
+# protection on its parent, system.slice (system.slice.d/50-physicar.conf).
+MemoryMin=1G
 
 [Install]
 WantedBy=multi-user.target

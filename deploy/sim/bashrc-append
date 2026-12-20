@@ -8,6 +8,10 @@ export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 # arrive over that network.
 export CYCLONEDDS_URI=file://$PHYSICAR_ROS_DIR/deploy/sim/cyclonedds-net.xml
 export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
+# What the student runs from a terminal goes first when memory runs out: this shell and all it
+# starts at oom_score_adj 1000, above the editor and the robot's programs (a process may raise its
+# own value without privilege). Interactive shells only: the robot's programs never source this.
+case $- in *i*) { echo 1000 > /proc/self/oom_score_adj; } 2>/dev/null ;; esac
 source /opt/ros/lyrical/setup.bash
 source ~/physicar_ws/install/setup.bash 2>/dev/null || true
 eval "$(register-python-argcomplete ros2)"

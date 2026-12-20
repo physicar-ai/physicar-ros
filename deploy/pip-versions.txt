@@ -1,0 +1,30 @@
+# Exact versions for a NEW robot SD image and a NEW simulator image: install-real.sh and
+# install-sim.sh read this file on every pip line, so both builds get the same set.
+# /etc/pip/constraints.txt keeps the ranges, so later pip runs (a student's, ultralytics'
+# own) may still move a package. Tested together on kit physicar-067e4182, 2026-12-19.
+# To move a version: change it here, build or install on one kit and on the canary,
+# run the checks, then release (both images take it at their next build).
+torch==2.15.0
+torchvision==0.29.2
+ultralytics==8.4.212
+ultralytics-thop==2.2.5
+polars==2.1.0
+opencv-python==4.14.0.94
+opencv-python-headless==4.14.0.94
+onnx==1.23.2
+onnxruntime==1.32.0
+ncnn==1.0.20261020
+gymnasium==1.4.0
+stable-baselines3==2.9.2
+shapely==2.2.0
+ipykernel==7.4.0
+ipywidgets==8.1.9
+scikit-learn==1.10.0
+scipy==1.18.1
+pandas==3.1.2
+lap==0.5.14
+onnxslim==0.1.101
+pnnx==20260526
+joblib==1.6.0
+threadpoolctl==3.8.0
+narwhals==2.31.0

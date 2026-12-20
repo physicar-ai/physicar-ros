@@ -536,17 +536,19 @@ body:not(.sim-mode) #divider2{display:none}
   // server watches the port (/proc, no HTTP into the app) and pushes state
   // over the /states SSE stream — on the up -> down transition, reload the
   // frame so the placeholder (and its auto-reload) takes over right away.
-  let myappWasUp = null;
+  let myappWas = null;
   document.addEventListener('myapp-status', (e) => {
-    const up = !!e.detail.up;
-    // Reload on BOTH transitions: death swaps the placeholder in right away,
-    // recovery replaces it without waiting out the placeholder's own backoff.
-    if (myappWasUp !== null && up !== myappWasUp && open.myapp) {
+    const now = e.detail.up ? 'up ' + e.detail.id : 'down';
+    // Reload on every change: death swaps the placeholder in right away,
+    // recovery replaces it without waiting out the placeholder's own backoff,
+    // and a program that took the port over from another (a new listener id,
+    // never seen down) replaces the old program's page.
+    if (myappWas !== null && now !== myappWas && open.myapp) {
       const f = document.getElementById('frame-myapp');
       try { f.contentWindow.location.reload(); }
       catch(err) { f.src = '/myapp/'; }
     }
-    myappWasUp = up;
+    myappWas = now;
   });
 
   function render(){

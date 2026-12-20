@@ -464,13 +464,17 @@ class StateManager:
 
         # MyApp (:5000) liveness — fed by the port watcher task, streamed to
         # clients as the "myapp" key so pages react to death by push, not by
-        # polling the app themselves.
+        # polling the app themselves. "id" names the listener (its socket's
+        # inode): a program that takes the port over from another changes it
+        # without ever showing the port down.
         self._myapp_up: Optional[bool] = None
+        self._myapp_id: Optional[int] = None
         self._myapp_seq = 0
 
-    def update_myapp_state(self, up: bool):
-        if up != self._myapp_up:
-            self._myapp_up = up
+    def update_myapp_state(self, listener: Optional[int]):
+        up = listener is not None
+        if up != self._myapp_up or listener != self._myapp_id:
+            self._myapp_up, self._myapp_id = up, listener
             self._myapp_seq += 1
     
     def init(self, node) -> bool:
@@ -897,7 +901,7 @@ class StateManager:
                         last_seqs[key] = self._myapp_seq
                         changed = True
                     if self._myapp_up is not None:
-                        result["myapp"] = {"up": self._myapp_up}
+                        result["myapp"] = {"up": self._myapp_up, "id": self._myapp_id}
                 else:
                     buffer = self._buffers.get(key)
                     if buffer:

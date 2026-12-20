@@ -59,8 +59,9 @@ _STATIC_DIR = _get_static_dir()
 _MYAPP_PORT = 5000
 
 
-def _netlink_port_listening(port: int) -> bool:
-    """LISTEN check via netlink sock_diag — the same kernel API `ss` uses.
+def _netlink_listen_inodes(port: int) -> set:
+    """Inodes of the sockets LISTENing on `port`, via netlink sock_diag — the
+    same kernel API `ss` uses.
 
     Never touches the app process (no connect, no HTTP). The kernel filters
     for LISTEN sockets and returns only those few rows; parsing the full
@@ -70,6 +71,7 @@ def _netlink_port_listening(port: int) -> bool:
     SOCK_DIAG_BY_FAMILY = 20
     NLMSG_DONE, NLMSG_ERROR = 3, 2
     TCPF_LISTEN = 1 << 10  # TCP_LISTEN state bit
+    inodes = set()
     for family in (socket.AF_INET, socket.AF_INET6):
         s = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_SOCK_DIAG)
         try:
@@ -87,45 +89,56 @@ def _netlink_port_listening(port: int) -> bool:
                     if ln < 16 or typ in (NLMSG_DONE, NLMSG_ERROR):
                         done = True
                         break
-                    # inet_diag_msg: sport is big-endian u16 at offset 4
-                    sport = struct.unpack_from(">H", data, off + 16 + 4)[0]
-                    if sport == port:
-                        return True
+                    # inet_diag_msg: sport is big-endian u16 at offset 4,
+                    # idiag_inode a native u32 at offset 68
+                    if struct.unpack_from(">H", data, off + 16 + 4)[0] == port:
+                        inodes.add(struct.unpack_from("=I", data, off + 16 + 68)[0])
                     off += (ln + 3) & ~3
         finally:
             s.close()
-    return False
+    return inodes
 
 
-def _proc_port_listening(port: int) -> bool:
-    """Fallback LISTEN check for kernels without sock_diag."""
+def _proc_listen_inodes(port: int) -> set:
+    """Fallback for kernels without sock_diag (inode = 10th column)."""
     target = "%04X" % port
+    inodes = set()
     for path in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
             with open(path) as f:
                 next(f)  # header line
                 for line in f:
                     parts = line.split()
-                    if len(parts) > 3 and parts[3] == "0A" \
+                    if len(parts) > 9 and parts[3] == "0A" \
                             and parts[1].rsplit(":", 1)[-1] == target:
-                        return True
+                        inodes.add(int(parts[9]))
         except OSError:
             pass
-    return False
+    return inodes
 
 
-def _myapp_port_listening() -> bool:
+def _myapp_listener() -> Optional[int]:
+    """Which listener holds :5000 — None while nothing listens.
+
+    Up/down alone misses a program that ends the one on the port and binds
+    it within one look (measured: 0.06 s). A socket's inode is never handed
+    to the next socket, so the new program shows as a new number. The
+    smallest inode names the listener: workers forked from one server share
+    its socket (one inode), and a program with an IPv4 and an IPv6 socket
+    keeps the same pair — neither looks like a new program.
+    """
     try:
-        return _netlink_port_listening(_MYAPP_PORT)
+        inodes = _netlink_listen_inodes(_MYAPP_PORT)
     except OSError:
-        return _proc_port_listening(_MYAPP_PORT)
+        inodes = _proc_listen_inodes(_MYAPP_PORT)
+    return min(inodes) if inodes else None
 
 
 async def _watch_myapp_port():
     loop = asyncio.get_running_loop()
     while True:
-        up = await loop.run_in_executor(None, _myapp_port_listening)
-        state_manager.update_myapp_state(up)
+        listener = await loop.run_in_executor(None, _myapp_listener)
+        state_manager.update_myapp_state(listener)
         # A /proc read costs microseconds — 4Hz makes death detection feel
         # instant (<0.3s to the browser) at zero practical cost.
         await asyncio.sleep(0.25)

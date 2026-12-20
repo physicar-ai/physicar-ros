@@ -21,6 +21,9 @@ ExecStart=/bin/bash -ic '[ -s /opt/physicar/userdata/startup.sh ] || exit 0; unt
 # No Restart=: these are the user's commands (they may drive the car). Running them
 # again is the user's call: sudo systemctl restart physicar-startup, or a reboot.
 KillMode=control-group
+# what the student runs (see physicar-code.service): the robot's programs first, this dies first
+CPUWeight=20
+OOMScoreAdjust=1000
 
 [Install]
 WantedBy=multi-user.target

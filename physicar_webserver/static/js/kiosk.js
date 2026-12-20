@@ -432,34 +432,36 @@
         // placeholder polls itself back to life, but a RUNNING app that dies
         // leaves its last page frozen in the iframe. While the My App panel
         // is visible, follow the server's /proc port watch over SSE and
-        // reload the frame on every up↔down transition. Closed when the
-        // panel is left, so the idle kiosk holds no extra stream.
+        // reload the frame on every up↔down transition and on a new
+        // listener id while up (a program that took the port over from
+        // another). Closed when the panel is left, so the idle kiosk holds
+        // no extra stream.
         let _myappES = null;
-        let _myappWasUp = null;
+        let _myappWas = null;
         function startMyappWatch() {
             if (_myappES) return;
-            _myappWasUp = null;
+            _myappWas = null;
             try {
                 _myappES = new EventSource('/states?stream=true&include=myapp');
                 _myappES.onmessage = (ev) => {
                     let d;
                     try { d = JSON.parse(ev.data); } catch { return; }
                     if (!d || !d.myapp) return;
-                    const up = !!d.myapp.up;
-                    if (_myappWasUp !== null && up !== _myappWasUp) {
+                    const now = d.myapp.up ? 'up ' + d.myapp.id : 'down';
+                    if (_myappWas !== null && now !== _myappWas) {
                         const f = document.getElementById('iframe-myapp');
                         if (f && f.src && f.src !== 'about:blank') {
                             try { f.contentWindow.location.reload(); }
                             catch (e) { f.src = iframeSrcs['display-myapp']; }
                         }
                     }
-                    _myappWasUp = up;
+                    _myappWas = now;
                 };
             } catch {}
         }
         function stopMyappWatch() {
             if (_myappES) { _myappES.close(); _myappES = null; }
-            _myappWasUp = null;
+            _myappWas = null;
         }
 
         // Monotonic token: any in-flight reload that doesn't match the

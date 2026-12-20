@@ -20,3 +20,8 @@ ipykernel~=7.3
 setuptools>=70,<82
 starlette<1
 httpx<1
+scikit-learn~=1.10
+scipy~=1.18
+pandas~=3.1
+lap~=0.5
+onnxslim~=0.1

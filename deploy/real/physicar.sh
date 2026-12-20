@@ -1597,6 +1597,16 @@ do_build() {
     return $exit_code
 }
 
+# The robot's memory protection needs its parent slice too (system.slice.d/50-physicar.conf):
+# kits installed before that file get the link here, once.
+if [ ! -e /etc/systemd/system/system.slice.d/50-physicar.conf ] \
+   && [ -f "$PHYSICAR_ROS_DIR/deploy/real/etc/systemd/system/system.slice.d/50-physicar.conf" ]; then
+  sudo mkdir -p /etc/systemd/system/system.slice.d
+  sudo ln -sf "$PHYSICAR_ROS_DIR/deploy/real/etc/systemd/system/system.slice.d/50-physicar.conf" \
+    /etc/systemd/system/system.slice.d/50-physicar.conf
+  sudo systemctl daemon-reload 2>/dev/null || true
+fi
+
 # Boot-time update: with internet, update to the latest before first run (updater.sh --boot).
 # Offline: proceed with the existing code after a short timeout.
 if [ "$DEV" != "true" ] && [ -f "$PHYSICAR_ROS_DIR/updater.sh" ]; then
