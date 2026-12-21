@@ -157,12 +157,21 @@ body:not(.sim-mode) #divider2{display:none}
 #sim-world-btn:hover{filter:brightness(1.12);box-shadow:0 1px 9px rgba(126,87,194,.75)}
 #sim-world-btn:active{filter:brightness(.92);box-shadow:none}
 
-/* World modal — same full-cover treatment as the sensor zoom modal.
-   One grid: [+ Add world] card, custom worlds, official worlds (OFFICIAL badge). No section
-   headers, no footer — the add card holds the World ID field. Mirrored in physicar-sim share/ (gzweb.css). */
+/* World modal — same full-cover treatment as the sensor zoom modal. One scroll: today's grid of cards ([+ Add world]
+   first — it holds the World ID field) and, when the account has published worlds, a MY PUBLISHED WORLDS section below it (see
+   SECTION_MODEL in initSimWorldUI for the other layouts). A section header is the app's fold header (caret, 10px caps,
+   fold state remembered) with the count of worlds beside the title; it stays on top while its section scrolls. No footer.
+   Mirrored in physicar-sim share/ (gzweb.css). */
 #world-modal .sensor-modal{width:min(640px,92vw)}
-.wm-body{overflow-y:auto;flex:1;padding:4px 0 8px;max-height:calc(95vh - 100px)}
-.wm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(136px,1fr));gap:8px;padding:10px 14px 6px}
+.wm-body{overflow-y:auto;flex:1;padding:0;max-height:calc(95vh - 100px)}
+.wm-sec-head{position:sticky;top:0;z-index:3;height:24px;box-sizing:border-box;display:flex;align-items:center;gap:5px;
+  padding:0 10px 0 4px;font-size:10px;font-weight:700;letter-spacing:.08em;color:var(--fg3);background:var(--bg2);
+  border-top:1px solid var(--border);border-bottom:1px solid var(--border);text-transform:uppercase;cursor:pointer;user-select:none}
+.wm-sec:first-child .wm-sec-head{border-top:none}
+.wm-sec-n{font-weight:600;letter-spacing:0;color:var(--fg2);margin-left:2px}
+.wm-sec.collapsed .wm-grid{display:none}
+.wm-sec.collapsed .sp-caret{transform:rotate(-90deg)}
+.wm-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(136px,1fr));gap:8px;padding:10px 14px 10px}
 .wm-card{border:1px solid var(--border);border-radius:8px;padding:7px;cursor:pointer;
   display:flex;flex-direction:column;gap:3px;font-size:12px;background:var(--bg2);position:relative}
 .wm-card:hover{background:var(--bg3)}
@@ -178,6 +187,12 @@ body:not(.sim-mode) #divider2{display:none}
 .wm-badge{position:absolute;top:5px;right:5px;font-size:9px;font-weight:700;letter-spacing:.06em;
   padding:2px 5px;border-radius:4px;background:rgba(126,87,194,.92);color:#fff;line-height:1.2;pointer-events:none}
 .wm-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+/* A world used by a league the signed-in user can take part in now: the kind of league on the thumbnail (bottom left,
+   one badge per kind) and the league's name under the world's name; mirrors the simulator's gzweb.css */
+.wm-leagues{position:absolute;left:5px;right:5px;bottom:5px;display:flex;flex-direction:column;align-items:flex-start;gap:3px;pointer-events:none}
+.wm-badge-league{font-size:9px;font-weight:700;letter-spacing:.06em;padding:2px 5px;border-radius:4px;box-sizing:border-box;
+  background:rgba(217,119,6,.95);color:#fff;line-height:1.2;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.wm-league{font-size:10px;line-height:1.35;color:#f59e0b;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* the world's text written at publish — two lines at most (the whole text is the tooltip); mirrors the simulator's gzweb.css */
 .wm-desc{font-size:10px;line-height:1.35;color:var(--fg2);margin:1px 0 2px;overflow:hidden;
   display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}
@@ -219,7 +234,9 @@ body:not(.sim-mode) #divider2{display:none}
 .wm-card.wm-adding .wm-add-go:disabled{opacity:.5;cursor:default}
 .wm-card.wm-adding .wm-add-link{font-size:11px;color:var(--fg2);text-decoration:none;align-self:flex-start}
 .wm-card.wm-adding .wm-add-link:hover{color:var(--accent);text-decoration:underline}
-#wm-status{font-size:11px;min-height:14px;color:var(--fg2);padding:0 14px}
+/* the status line stays in sight at the bottom of the window however far the list is scrolled; nothing when empty */
+#wm-status{font-size:11px;color:var(--fg2);padding:6px 14px 7px;position:sticky;bottom:0;z-index:3;background:var(--bg2);border-top:1px solid var(--border)}
+#wm-status:empty{display:none}
 #wm-status.error{color:#f87171}
 #wm-status.success{color:#4ade80}
 #wm-status.busy::before{content:'';display:inline-block;width:10px;height:10px;
@@ -428,15 +445,16 @@ body:not(.sim-mode) #divider2{display:none}
   <div class="sim-body"><iframe id="frame-sim" title="Simulator" allow="autoplay"></iframe></div>
 </div>
 
-<!-- World modal: ONE grid of installed worlds — "add" card first (click → World ID field + Import),
-     then custom worlds, then official worlds (OFFICIAL badge on the thumbnail). Inline delete confirm.
+<!-- World modal: the installed worlds in one grid ("add" card first: click → World ID field + Import) and a folding
+     MY PUBLISHED WORLDS section below it (see renderRows, SECTION_MODEL). Inline delete confirm. The worlds of the user's leagues and the
+     account's published worlds install themselves (see syncWorlds).
      Same markup/CSS/JS as the standalone viewer's modal (physicar-sim share/) — keep the two in sync. -->
 <div class="sensor-modal-overlay" id="world-modal" style="display:none">
   <div class="sensor-modal">
     <div class="sensor-modal-header"><span>Worlds</span>
       <button class="sensor-modal-close" id="wm-close">&times;</button></div>
     <div class="wm-body">
-      <div id="wm-grid" class="wm-grid"></div>
+      <div id="wm-list"></div>
       <div id="wm-status"></div>
     </div>
   </div>
@@ -815,8 +833,67 @@ body:not(.sim-mode) #divider2{display:none}
     const btn = document.getElementById('sim-world-btn');
     const modal = document.getElementById('world-modal');
     const st = document.getElementById('wm-status');
-    const setSt = (m, c) => { st.textContent = m || ''; st.className = c || ''; };
+    const setSt = (m, c) => { st.textContent = m || ''; st.className = c || ''; delete st.dataset.auto; };
     let worlds = [], current = null;
+    // From the PhysiCar API (see syncWorlds): the leagues the signed-in user can take part in now, soonest end first —
+    // [{id, kind: 'world' | 'classroom', title, world_id, world_name}] — and the worlds this account has published, newest
+    // first — [{world_id, name}]
+    let leagues = [], mine = [];
+    // an inline delete confirm or an open add field is on screen: a background update must not redraw the grid under it
+    const held = () => modal.style.display !== 'none' && !!modal.querySelector('.wm-confirming, .wm-adding');
+    // A redraw the user did not ask for (a world arrived by itself, the lists changed) can move the cards under the
+    // pointer: for a moment after it a click on a card does not switch the world.
+    let quietAt = 0;
+    const drawQuietly = () => { renderRows(); quietAt = Date.now(); };
+
+    /* Layout of the window (2026-12-20 the owner; SECTION_MODEL, one line to change):
+       'grid' (this trial) keeps today's one grid without a header — + Add world, the cards a league uses now (soonest
+         league end first), the other installed worlds most recently installed first, the official worlds last in their
+         fixed order — and adds one folding MY PUBLISHED WORLDS section below it, only when the account has published worlds (newest
+         first, the cards a league uses first). A world of mine is never in the grid above; the league is said on the card.
+       'league' — sections LEAGUE (soonest end first) · MY PUBLISHED WORLDS · IMPORTED (+ Add world first) · OFFICIAL, a world in the
+         first that applies. 'origin' — the same without LEAGUE: a world stays in the section of where it comes from, the
+         league is said on its card, the cards a league uses come first in their section.
+       A section without worlds is left out, except the one that holds + Add world. The running world keeps its place.
+       A world taken off the site falls back among the worlds from others. */
+    const SECTION_MODEL = 'grid';                                    // 'grid' | 'league' | 'origin' (see above)
+    const SECTION_ORDER = SECTION_MODEL === 'grid' ? ['main', 'mine'] : ['league', 'mine', 'imported', 'official'];   // the order on screen
+    const SECTION_TITLES = { league: 'LEAGUE', mine: 'MY PUBLISHED WORLDS', imported: 'IMPORTED', official: 'OFFICIAL' };
+    // Fold state, remembered like the app's panels (localStorage, this origin — the viewer's own window shares it).
+    // Every section starts open; a header click folds or opens it from then on.
+    const FOLD_KEY = 'wm-sections';
+    const secOpen = { league: true, mine: true, imported: true, official: true };
+    try {
+      const s = JSON.parse(localStorage.getItem(FOLD_KEY));
+      if (s && s.open) Object.keys(secOpen).forEach(k => { if (k in s.open) secOpen[k] = !!s.open[k]; });
+    } catch(e) {}
+    function sortIntoSections(){
+      // a world that is being installed in the background can already be in the server's list without its publish
+      // record (name only, no World ID yet): it is drawn when its install has finished
+      const shown = worlds.filter(w => !(autoInstallingId && !w.world_id && w.name === 'custom_' + autoInstallingId));
+      const leagueAt = new Map(), mineAt = new Map();
+      leagues.forEach((l, i) => { if (!leagueAt.has(l.world_id)) leagueAt.set(l.world_id, i); });
+      mine.forEach((m, i) => { if (!mineAt.has(m.world_id)) mineAt.set(m.world_id, i); });
+      const out = { main: [], league: [], mine: [], imported: [], official: [] };
+      shown.forEach(w => {
+        // a league names a published world by its World ID and a world that ships with the simulator by its name
+        const official = w.official !== undefined ? !!w.official : !w.name.startsWith('custom_');
+        if (SECTION_MODEL === 'league' && leagueAt.has(w.world_id || w.name)) out.league.push(w);
+        else if (w.world_id && mineAt.has(w.world_id)) out.mine.push(w);
+        else out[SECTION_MODEL === 'grid' ? 'main' : official ? 'official' : 'imported'].push(w);
+      });
+      // cards a league uses first (soonest league end first), then the section's own order; same key → the simulator's order
+      const lg = (w) => leagueAt.has(w.world_id || w.name) ? leagueAt.get(w.world_id || w.name) : 1e9;
+      out.league.sort((a, b) => lg(a) - lg(b));
+      out.mine.sort((a, b) => (lg(a) - lg(b)) || (mineAt.get(a.world_id) - mineAt.get(b.world_id)));
+      // installed_at = when the simulator installed the world (its files' time, sim_api)
+      out.imported.sort((a, b) => (lg(a) - lg(b)) || ((b.installed_at || 0) - (a.installed_at || 0)));
+      out.official.sort((a, b) => lg(a) - lg(b));
+      // the one grid: cards a league uses, then the other installed worlds newest first, then the official ones in their order
+      const ship = (w) => (w.official !== undefined ? !!w.official : !w.name.startsWith('custom_')) ? 1 : 0;
+      out.main.sort((a, b) => (lg(a) - lg(b)) || (ship(a) - ship(b)) || (ship(a) ? 0 : (b.installed_at || 0) - (a.installed_at || 0)));
+      return out;
+    }
 
     const post = (path, body) => fetch('/sim/api' + path, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -891,81 +968,140 @@ body:not(.sim-mode) #divider2{display:none}
         sub.appendChild(cpy);
       }
     }
-    // One grid: add card, then custom (deletable) worlds, then official. The server list is
-    // already "protected first, then alphabetical" — regroup here so custom comes before official.
+    // The sections (SECTION_ORDER): a header with the fold caret, the title and the count of worlds, then a grid of cards
     function renderRows(){
-      const grid = document.getElementById('wm-grid');
-      grid.innerHTML = '';
-      grid.appendChild(makeAddCard());
-      const customs = worlds.filter(w => (w.official !== undefined ? !w.official : w.name.startsWith('custom_')));
-      const officials = worlds.filter(w => !customs.includes(w));
-      customs.concat(officials).forEach(w => {
-        const isOfficial = !customs.includes(w);
-        const isCurrent = w.name === current;
-        const { card, img, sub } = makeCard(w.display || w.name, isCurrent);
-        // the world's own text, written when it was published (/sim/api/worlds `description`) — two lines at most
-        const wdesc = pickText(w.description);
-        if (wdesc) {
-          const de = document.createElement('div');
-          de.className = 'wm-desc'; de.textContent = wdesc; de.title = wdesc;
-          card.insertBefore(de, sub);
-        }
-        if (isOfficial) {
-          const badge = document.createElement('span');
-          badge.className = 'wm-badge'; badge.textContent = 'OFFICIAL';
-          card.querySelector('.wm-thumbbox').appendChild(badge);
-        }
-        // official worlds: the shipped 3D thumbnail (/sim/thumbnails/<name>.jpg), else the track icon;
-        // published worlds start on the icon and upgrade when the CDN thumbnail arrives
-        img.onerror = () => {
-          if (!img._iconTried) { img._iconTried = true; img.src = '/sim/track_iconography/' + w.name + '.png'; return; }
-          img.style.display = 'none';
+      const list = document.getElementById('wm-list');
+      list.innerHTML = '';
+      const secs = sortIntoSections();
+      SECTION_ORDER.forEach((key) => {
+        const title = SECTION_TITLES[key];
+        const items = secs[key];
+        const holdsAdd = key === 'imported' || key === 'main';   // the section of the worlds from others holds + Add world
+        if (!items.length && !holdsAdd) return;
+        const sec = document.createElement('div');
+        sec.className = 'wm-sec' + (key !== 'main' && !secOpen[key] ? ' collapsed' : '');
+        sec.dataset.sec = key;
+        const grid = document.createElement('div');
+        grid.className = 'wm-grid';
+        if (holdsAdd) grid.appendChild(makeAddCard());
+        items.forEach(w => grid.appendChild(makeWorldCard(w, key)));
+        if (key === 'main') { sec.appendChild(grid); list.appendChild(sec); return; }   // today's grid: no header
+        const head = document.createElement('div');
+        head.className = 'wm-sec-head';
+        const caret = document.createElement('span'); caret.className = 'sp-caret'; caret.innerHTML = '&#9662;';
+        const n = document.createElement('span'); n.className = 'wm-sec-n'; n.textContent = items.length;
+        head.append(caret, title, n);
+        // folding only hides the grid — what is on screen in it (an open World ID field) stays as it is
+        head.onclick = () => {
+          secOpen[key] = sec.classList.toggle('collapsed') === false;
+          try { localStorage.setItem(FOLD_KEY, JSON.stringify({ open: secOpen })); } catch(e) {}
         };
-        img.src = w.world_id ? '/sim/track_iconography/' + w.name + '.png' : '/sim/thumbnails/' + w.name + '.jpg';
-        if (w.world_id) {
-          cloudMeta(w.world_id).then(meta => {
-            const u = thumbFromMeta(w.world_id, meta);
-            if (u) { img.style.display = ''; img.src = u; }
-          });
-        }
-        // Official worlds use their internal name (physicar_base, etc.) as the ID — used verbatim in WORLDS lists etc.
-        subInfo(sub, w.size, w.world_id || w.name);
-        // The running world is not a button — no click handler at all (CSS also drops hover/cursor)
-        if (!isCurrent) {
-          card.onclick = () => {
-            // Published worlds switch by world_id, built-in worlds by filename
-            switchWorld(w.world_id ? { world_id: w.world_id } : { world: w.file },
-                        w.display || w.name);
-          };
-        }
-        if (w.deletable) {
-          const del = document.createElement('button');
-          del.className = 'wm-del'; del.innerHTML = TRASH_SVG;
-          del.title = 'Delete ' + (w.display || w.name);
-          // Confirm flips the whole card into a confirm state — window.confirm is ignored in webviews
-          del.onclick = (e) => {
-            e.stopPropagation();
-            card.onclick = null;
-            card.classList.add('wm-confirming');
-            card.innerHTML = '';
-            const q = document.createElement('div');
-            q.className = 'wm-cfm-q';
-            q.textContent = 'Delete "' + (w.display || w.name) + '"?';
-            const yes = document.createElement('button');
-            yes.className = 'wm-cfm-del'; yes.textContent = 'Delete';
-            yes.onclick = (e2) => { e2.stopPropagation(); doDelete(w.name); };
-            const no = document.createElement('button');
-            no.className = 'wm-cfm-no'; no.textContent = 'Cancel';
-            no.onclick = (e2) => { e2.stopPropagation(); renderRows(); };
-            card.append(q, yes, no);
-          };
-          sub.appendChild(del);
-        }
-        grid.appendChild(card);
+        sec.append(head, grid);
+        list.appendChild(sec);
       });
     }
 
-    // "+ Add world" card — first in the grid. Click → the card becomes a World ID field + Import.
+    // One world's card. Badges say only what the section cannot: RUNNING, the kind of league, OFFICIAL outside OFFICIAL.
+    // A delete button only on cards of worlds from others that no league uses: a card that comes in by itself (a world of
+    // the user's open league, a world of mine) would come back at the next opening. Once it stops coming in — the league
+    // ended, the world was taken off the site — it is a card like the other imported ones.
+    function makeWorldCard(w, key){
+      const isOfficial = w.official !== undefined ? !!w.official : !w.name.startsWith('custom_');
+      const isCurrent = w.name === current;
+      const { card, img, sub } = makeCard(w.display || w.name, isCurrent);
+      // a world used by a league: the kind of league on the thumbnail (one badge per kind), each league's name under the
+      // world's name. A league names a published world by its World ID and a world that ships with the simulator by its name.
+      const lgs = leagues.filter(l => l.world_id === (w.world_id || w.name))
+        .sort((x, y) => (x.kind === 'world' ? 0 : 1) - (y.kind === 'world' ? 0 : 1));   // names in the order of the badges
+      if (lgs.length) {
+        const tags = document.createElement('div');
+        tags.className = 'wm-leagues';
+        [['world', 'WORLD LEAGUE'], ['classroom', 'CLASSROOM LEAGUE']].forEach(([kind, text]) => {
+          if (!lgs.some(l => l.kind === kind)) return;
+          const b = document.createElement('span');
+          b.className = 'wm-badge-league'; b.textContent = text;
+          tags.appendChild(b);
+        });
+        card.querySelector('.wm-thumbbox').appendChild(tags);
+        // two league names at most: with more, the first and "+N more" (every name in its tooltip) — a world many leagues use
+        // (a teacher's classes on PhysiCar Base) keeps the height of a student's card, so the row of cards stays even
+        (lgs.length > 2 ? lgs.slice(0, 1) : lgs).forEach(l => {
+          const t = document.createElement('div');
+          t.className = 'wm-league'; t.textContent = l.title; t.title = l.title;
+          card.insertBefore(t, sub);
+        });
+        if (lgs.length > 2) {
+          const t = document.createElement('div');
+          t.className = 'wm-league'; t.textContent = '+' + (lgs.length - 1) + ' more'; t.title = lgs.map(l => l.title).join('\n');
+          card.insertBefore(t, sub);
+        }
+      }
+      // the world's own text, written when it was published (/sim/api/worlds `description`) — two lines at most
+      const wdesc = pickText(w.description);
+      if (wdesc) {
+        const de = document.createElement('div');
+        de.className = 'wm-desc'; de.textContent = wdesc; de.title = wdesc;
+        card.insertBefore(de, sub);
+      }
+      // OFFICIAL is said by its section; elsewhere (LEAGUE) the card says it itself
+      if (isOfficial && key !== 'official') {
+        const badge = document.createElement('span');
+        badge.className = 'wm-badge'; badge.textContent = 'OFFICIAL';
+        card.querySelector('.wm-thumbbox').appendChild(badge);
+      }
+      // official worlds: the shipped 3D thumbnail (/sim/thumbnails/<name>.jpg), else the track icon;
+      // published worlds start on the icon and upgrade when the CDN thumbnail arrives (a redraw takes the known one at once)
+      img.onerror = () => {
+        if (!img._iconTried) { img._iconTried = true; img.src = '/sim/track_iconography/' + w.name + '.png'; return; }
+        img.style.display = 'none';
+      };
+      img.src = (w.world_id && thumbKnown[w.world_id])
+        || (w.world_id ? '/sim/track_iconography/' + w.name + '.png' : '/sim/thumbnails/' + w.name + '.jpg');
+      if (w.world_id && !thumbKnown[w.world_id]) {
+        cloudMeta(w.world_id).then(meta => {
+          const u = thumbFromMeta(w.world_id, meta);
+          if (u) { thumbKnown[w.world_id] = u; img.style.display = ''; img.src = u; }
+        });
+      }
+      // Official worlds use their internal name (physicar_base, etc.) as the ID — used verbatim in WORLDS lists etc.
+      subInfo(sub, w.size, w.world_id || w.name);
+      // The running world is not a button — no click handler at all (CSS also drops hover/cursor)
+      if (!isCurrent) {
+        card.onclick = () => {
+          if (Date.now() - quietAt < 600) return;   // the grid was just redrawn by itself — this click was aimed at another card
+          // Published worlds switch by world_id, built-in worlds by filename
+          switchWorld(w.world_id ? { world_id: w.world_id } : { world: w.file },
+                      w.display || w.name);
+        };
+      }
+      // a delete button on cards of worlds from others that no league uses (see above)
+      if (w.deletable && (key === 'imported' || key === 'main') && !lgs.length) {
+        const del = document.createElement('button');
+        del.className = 'wm-del'; del.innerHTML = TRASH_SVG;
+        del.title = 'Delete ' + (w.display || w.name);
+        // Confirm flips the whole card into a confirm state — window.confirm is ignored in webviews
+        del.onclick = (e) => {
+          e.stopPropagation();
+          card.onclick = null;
+          card.classList.add('wm-confirming');
+          card.innerHTML = '';
+          const q = document.createElement('div');
+          q.className = 'wm-cfm-q';
+          q.textContent = 'Delete "' + (w.display || w.name) + '"?';
+          const yes = document.createElement('button');
+          yes.className = 'wm-cfm-del'; yes.textContent = 'Delete';
+          yes.onclick = (e2) => { e2.stopPropagation(); doDelete(w.name); };
+          const no = document.createElement('button');
+          no.className = 'wm-cfm-no'; no.textContent = 'Cancel';
+          no.onclick = (e2) => { e2.stopPropagation(); renderRows(); };
+          card.append(q, yes, no);
+        };
+        sub.appendChild(del);
+      }
+      return card;
+    }
+
+    // "+ Add world" card — first in the grid of worlds from others. Click → the card becomes a World ID field + Import.
     // Esc or an empty blur folds it back. Enter / Import installs (server downloads from R2).
     function makeAddCard(){
       const card = document.createElement('div');
@@ -1015,16 +1151,74 @@ body:not(.sim-mode) #divider2{display:none}
     }
 
     async function refresh(force){
-      // The periodic poll must not wipe an in-progress inline delete confirm or an open add field;
-      // explicit refreshes (open/delete/switch) always re-render.
-      if (!force && modal.style.display !== 'none' && modal.querySelector('.wm-confirming, .wm-adding')) return;
+      // A background update must not wipe an in-progress inline delete confirm or an open add field (the list is
+      // still taken, so it is drawn when the card folds back); explicit refreshes (open/delete/switch) always re-render.
       try {
         const d = await (await fetch('/sim/api/worlds')).json();
         worlds = d.worlds; current = d.current;
         const cur = worlds.find(w => w.name === current);
         btn.textContent = (cur && (cur.display || cur.name)) || current || '…';
-        renderRows();
-      } catch(e) {}
+        if (force) renderRows(); else if (!held()) drawQuietly();
+      } catch(e) { return; }
+      // the simulator answered for the first time since this page loaded: read the two lists once (then at every opening)
+      if (!syncTried) { syncTried = true; syncWorlds(); }
+    }
+
+    /* Worlds that come in by themselves — the worlds of the leagues the signed-in user can take part in now (world
+       leagues, the leagues of the own classroom) and the worlds this account has published. The simulator's gateway
+       answers GET /__worlds for the signed-in user: {leagues: [{id, kind, title, world_id, world_name}], mine: [{world_id,
+       name}]}, both decided by the PhysiCar API alone. Read once when the simulator's world list first arrives and at
+       every opening of this window — no timer (each request goes through the gateway Worker). Where the address does not
+       exist (no gateway) the request fails and the window stays as it was. Mirrored in physicar-sim gzweb.js (_wmSyncWorlds). */
+    let syncTried = false;         // the first read after the page loaded was started
+    let syncing = false;           // a read (and its downloads) is under way
+    let syncAgain = false;         // the window was opened meanwhile: read once more (after the download under way)
+    let autoInstalling = '';       // name of the world being downloaded in the background now
+    let autoInstallingId = '';     // …and its World ID
+    // the status line while a world downloads in the background — the wording of the manual import; an import or delete
+    // message is not overwritten
+    function showAutoInstall(){
+      if (autoInstalling) {
+        if (!st.textContent || st.dataset.auto) { setSt('Installing "' + autoInstalling + '"...', 'busy'); st.dataset.auto = '1'; }
+      } else if (st.dataset.auto) setSt('');
+    }
+    async function syncWorlds(){
+      if (syncing) { syncAgain = true; return; }
+      syncing = true; syncAgain = false;
+      try {
+        const r = await fetch('/__worlds', { cache: 'no-store' });
+        if (!r.ok) return;
+        const d = await r.json();
+        if (!d || !Array.isArray(d.leagues) || !Array.isArray(d.mine)) return;
+        const hex = (v) => typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
+        const nextLeagues = d.leagues.filter(l => l && typeof l.world_id === 'string' && typeof l.title === 'string');
+        const nextMine = d.mine.filter(m => m && hex(m.world_id) && typeof m.name === 'string');
+        const changed = JSON.stringify([nextLeagues, nextMine]) !== JSON.stringify([leagues, mine]);
+        leagues = nextLeagues; mine = nextMine;
+        if (changed && !held()) drawQuietly();
+        // Published worlds of the two lists that are not installed yet are downloaded one at a time (the server fetches
+        // them from R2) — the leagues' first, then mine, newest first. The running world is not switched and the window
+        // is not frozen; a download that fails is tried again at the next opening. An opening during the downloads
+        // reads the lists again after the download under way, so a league made meanwhile goes first.
+        const have = new Set(worlds.map(w => w.world_id).filter(Boolean));
+        const todo = [];
+        leagues.map(l => ({ id: l.world_id, name: l.world_name || l.title })).concat(mine.map(m => ({ id: m.world_id, name: m.name })))
+          .forEach(t => { if (hex(t.id) && !have.has(t.id) && !todo.some(x => x.id === t.id)) todo.push(t); });
+        for (const t of todo) {
+          if (syncAgain) break;
+          autoInstalling = t.name; autoInstallingId = t.id;
+          showAutoInstall();
+          let ok = false;
+          try { ok = !!(await post('/worlds/install', { world_id: t.id })).ok; } catch(e) {}
+          autoInstalling = ''; autoInstallingId = '';
+          showAutoInstall();
+          if (ok) await refresh();
+        }
+      } catch(e) {
+      } finally {
+        syncing = false; autoInstalling = ''; autoInstallingId = ''; showAutoInstall();
+        if (syncAgain) syncWorlds();
+      }
     }
 
     function switchWorld(sel, label){
@@ -1052,6 +1246,7 @@ body:not(.sim-mode) #divider2{display:none}
     // Published-world thumbnails (worlds.physicar.ai) — installs are downloaded by sim_api straight from R2.
     const CDN = 'https://worlds.physicar.ai';
     const metaCache = {};
+    const thumbKnown = {};   // World ID → its CDN thumbnail once known (a redraw shows it at once instead of the icon first)
     function cloudMeta(id){
       if (!metaCache[id]) {
         metaCache[id] = fetch(CDN + '/worlds/' + id + '/meta.json')
@@ -1096,7 +1291,7 @@ body:not(.sim-mode) #divider2{display:none}
       } finally { setInstalling(false); }
     }
 
-    function open(){ setSt(''); refresh(true); modal.style.display = 'flex'; }
+    function open(){ setSt(''); syncTried = true; refresh(true).then(syncWorlds); modal.style.display = 'flex'; showAutoInstall(); }
 
     // Share-link direct entry (sim.physicar.ai/app?world=<id>) — open the modal, auto-install and switch
     (function autoInstallFromQuery(){
