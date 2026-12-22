@@ -206,6 +206,18 @@ def generate_launch_description():
             print(f"[sim.launch] SKIPPING {label}: executable '{exe}' not found "
                   f"in package '{pkg}' — run colcon build to restore it",
                   file=sys.stderr)
+    # EKF activator — robot_localization 3.11 made ekf_node a lifecycle node that publishes nothing
+    # until it is configured and activated (scripts/ekf_activate.py). A plain process like the tools
+    # server; with an older robot_localization it has nothing to do.
+    ekf_activate_py = '/opt/physicar/src/physicar-ros/physicar_bringup/scripts/ekf_activate.py'
+    if os.path.isfile(ekf_activate_py):
+        actions.append(ExecuteProcess(
+            cmd=['/usr/bin/python3', ekf_activate_py],
+            name='ekf_activator',
+            output='log',
+            respawn=True,
+            respawn_delay=2.0,
+        ))
     # AI chat tool-call server (FastAPI :9004) — a plain process, not a ROS
     # node. respawn makes it effectively immortal: /reload exits on purpose
     # and crashes both come back with a fresh interpreter within a second.
