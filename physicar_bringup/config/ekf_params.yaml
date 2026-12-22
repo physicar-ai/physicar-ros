@@ -14,6 +14,11 @@ ekf_filter_node:
     map_frame: map
     odom_frame: odom
     base_link_frame: base_footprint
+    # robot_localization 3.11 added this output frame and defaults it to base_link. Ours must be the
+    # same frame as base_link_frame: with base_link the filter publishes odom→base_link next to the
+    # robot's own base_footprint→base_link (two parents for base_link), the gyro can no longer be
+    # brought into the filter's frame and the heading turns while the car stands still.
+    base_link_frame_output: base_footprint
     world_frame: odom
 
     # ── Sensor 0: laser odometry (/odom/laser) ──
