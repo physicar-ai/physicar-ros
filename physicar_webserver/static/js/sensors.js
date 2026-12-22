@@ -244,10 +244,13 @@ function changeCameraRes() {
  *   No polling — frames are pushed only when the LiDAR SSE actually delivers.
  */
 let _modalLidarCanvas = null;
+// The zoom window open now. Closing removes only this one: the app's Worlds window (#world-modal) has the same class.
+let _sensorOverlay = null;
 function openSensorModal(type) {
   closeSensorModal();
   const overlay = document.createElement('div');
   overlay.className = 'sensor-modal-overlay';
+  _sensorOverlay = overlay;
   overlay.onclick = (e) => { if (e.target === overlay) closeSensorModal(); };
   if (type === 'camera') {
     overlay.innerHTML = `<div class="sensor-modal"><div class="sensor-modal-header"><span>Camera</span><button class="sensor-modal-close" onclick="closeSensorModal()" aria-label="Close">&times;</button></div><div class="sensor-modal-body" id="modal-camera-host"></div></div>`;
@@ -272,8 +275,9 @@ function openSensorModal(type) {
   document.addEventListener('keydown', _sensorModalEsc);
 }
 function closeSensorModal() {
-  const o = document.querySelector('.sensor-modal-overlay');
+  const o = _sensorOverlay;
   if (!o) return;
+  _sensorOverlay = null;
   // Restore camera img back to its original location.
   if (o._cameraImg && o._cameraPlaceholder) {
     o._cameraImg.classList.remove('modal-camera-img');
