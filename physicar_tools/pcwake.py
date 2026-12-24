@@ -9,8 +9,8 @@ ONLY primitive is the one-shot ticket:
                                         no-op, so retries cannot spam the chat)
 
 Redemption works from anywhere: in-process (`from pcwake import redeem`) or
-over HTTP — POST http://localhost/wake/<id> (nginx proxies it here,
-loopback-only). The AI reserves via the utils_wake_reserve tool; custom tool
+over HTTP — POST http://localhost/physicar-ext/wake with
+{"wake_id": "<id>", "note": "optional"} (nginx proxies it here, loopback-only). The AI reserves via the utils_wake_reserve tool; custom tool
 code can reserve directly during a call and hand the id to its background
 thread:
 

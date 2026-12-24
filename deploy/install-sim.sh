@@ -73,6 +73,7 @@ CS_PIN=$(tr -d '[:space:]' < "$PHYSICAR_ROS_DIR/deploy/code-server-version" 2>/d
 if ! command -v code-server &>/dev/null; then
   echo "  Installing code-server ${CS_PIN:-latest}..."
   curl -fsSL https://code-server.dev/install.sh | sh -s -- ${CS_PIN:+--version="$CS_PIN"}
+  rm -rf /root/.cache/code-server   # the archive it keeps (over 200 MB)
 fi
 
 # ── Webview microphone/camera patch ──
@@ -91,14 +92,18 @@ patch_codeserver_webview_media() {
 
   # Allow-list patterns per code-server generation (each patched idempotently):
   #  A) legacy literal allow string
-  #  B) 4.12x workbench JS — allow list built as a JS array
-  #  C) 4.12x inner webview iframe (pre/index.html) — allowRules array
+  #  B) workbench JS — allow list built as a JS array
+  #  C) inner webview iframe (pre/index.html) — allowRules array
+  # B and C name only the entries that every version has: 4.151 adds
+  # local-network-access by itself, for the browsers that know it.
   local A_OLD='clipboard-read; clipboard-write'
   local A_NEW='clipboard-read; clipboard-write; microphone; camera'
-  local B_OLD='"cross-origin-isolated","autoplay","local-network-access"'
-  local B_NEW='"cross-origin-isolated","autoplay","local-network-access","microphone","camera"'
-  local C_OLD="'cross-origin-isolated;', 'autoplay;', 'local-network-access;'"
-  local C_NEW="'cross-origin-isolated;', 'autoplay;', 'local-network-access;', 'microphone;', 'camera;'"
+  local B_OLD='"cross-origin-isolated","autoplay"'
+  local B_NEW='"cross-origin-isolated","autoplay","microphone","camera"'
+  local C_OLD="'cross-origin-isolated;', 'autoplay;'"
+  local C_NEW="'cross-origin-isolated;', 'autoplay;', 'microphone;', 'camera;'"
+  # there already, also from the pattern of an earlier release
+  local B_HAS='"microphone","camera"' C_HAS="'microphone;', 'camera;'"
 
   local n=0 f changed
   while IFS= read -r f; do
@@ -106,10 +111,10 @@ patch_codeserver_webview_media() {
     if grep -qF "$A_OLD" "$f" && ! grep -qF "$A_NEW" "$f"; then
       sed -i "s/$A_OLD/$A_NEW/g" "$f" && changed=1
     fi
-    if grep -qF "$B_OLD" "$f" && ! grep -qF "$B_NEW" "$f"; then
+    if grep -qF "$B_OLD" "$f" && ! grep -qF "$B_HAS" "$f"; then
       sed -i "s/$B_OLD/$B_NEW/g" "$f" && changed=1
     fi
-    if grep -qF "$C_OLD" "$f" && ! grep -qF "$C_NEW" "$f"; then
+    if grep -qF "$C_OLD" "$f" && ! grep -qF "$C_HAS" "$f"; then
       sed -i "s|$C_OLD|$C_NEW|g" "$f" && changed=1
     fi
     [ "$changed" = "1" ] && n=$((n+1))
@@ -120,7 +125,7 @@ patch_codeserver_webview_media() {
   # the patched allow-lists. If none do, a code-server update changed the
   # pattern shape (it happened at 4.12x already) — warn loudly so it shows up
   # in the boot log instead of mic/cam just silently breaking.
-  if ! grep -rqF -e "$A_NEW" -e "$B_NEW" -e "$C_NEW" "$cs_vscode/out" 2>/dev/null; then
+  if ! grep -rqF -e "$A_NEW" -e "$B_HAS" -e "$C_HAS" "$cs_vscode/out" 2>/dev/null; then
     echo "[media-patch] WARNING: no known allow-list pattern found in this code-server version — webview mic/cam will stay blocked until the patterns in this function are updated"
   fi
 }
@@ -139,7 +144,7 @@ done
 # button in the UI, making a baseline students cannot remove (Disable cannot be blocked by VS Code's design).
 # The same-ID extension in the user directory always overrides this copy (boot --force freshness),
 # so release freshness is unchanged; this layer activates only in sessions where the user copy was removed.
-# A code-server update replaces lib/vscode and drops the copy — a rebake restores it.
+# entrypoint.sh refreshes the copy at every boot.
 CS_VSCODE=$(find /usr/lib /usr/local/lib -path '*code-server*/lib/vscode' -maxdepth 5 -type d 2>/dev/null | head -1)
 EXT_USER_DIR=$(ls -d /home/physicar/.local/share/code-server/extensions/physicar.physicar-ext-* 2>/dev/null | sort | tail -1)
 if [ -n "$CS_VSCODE" ] && [ -n "$EXT_USER_DIR" ]; then
@@ -168,8 +173,8 @@ fi
 # `code <file>` in the integrated terminal. code-server ships its terminal CLI only under
 # its own name (lib/vscode/bin/remote-cli/code-server, prepended to every terminal's
 # PATH); VS Code itself also ships it as `code`, and the base image's /usr/local/bin/code
-# is a shim that only looks for another `code` in PATH. A code-server update replaces
-# lib/vscode and drops the link — a rebake restores it.
+# is a shim that only looks for another `code` in PATH. An update of the code-server
+# package leaves the link in place (seen from 4.141 to 4.151).
 if [ -n "$CS_VSCODE" ] && [ -f "$CS_VSCODE/bin/remote-cli/code-server" ]; then
   ln -sf code-server "$CS_VSCODE/bin/remote-cli/code"
 fi
@@ -224,12 +229,9 @@ echo "[2/7] Installing ROS 2 Lyrical..."
 
 # ROS 2 Lyrical
 if [ ! -f /opt/ros/lyrical/setup.bash ]; then
-  curl -sSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key \
-    -o /usr/share/keyrings/ros-archive-keyring.gpg
-  echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(lsb_release -cs) main" \
-    | tee /etc/apt/sources.list.d/ros2.list > /dev/null
+  # one dated snapshot of the ROS repository, not the newest packages (the date and how to move it on: ros-snapshot.sh)
   wait_for_apt
-  apt-get update -y
+  bash "$SCRIPT_DIR/ros-snapshot.sh"
   wait_for_apt
   apt-get install -y --no-install-recommends \
     ros-lyrical-ros-base \

@@ -10,9 +10,9 @@ The joystick teleop node (physicar_joy_teleop) exposes two ROS services:
 This router wraps them as REST endpoints so the kiosk / web UI can read
 and update the mapping without giving end users shell access.
 
-GET  /joy/mapping         - return current mapping + source
-POST /joy/mapping         - update one or more keys; persist with save=true
-POST /joy/mapping/reset   - revert to YAML defaults (deletes saved JSON file)
+GET  /teleop/joy/mapping         - return current mapping + source
+POST /teleop/joy/mapping         - update one or more keys; persist with save=true
+POST /teleop/joy/mapping/reset   - revert to YAML defaults (deletes saved JSON file)
 
 Mapping keys (see physicar_interfaces/srv/SetJoyMapping.srv):
 
@@ -337,7 +337,7 @@ def _checked(key: str, value: Any) -> Any:
 
 
 class JoyMappingUpdateRequest(BaseModel):
-    """Request body for POST /joy/mapping.
+    """Request body for POST /teleop/joy/mapping.
 
     Either ``key`` + ``value`` (single update) or ``mapping`` (bulk) must
     be supplied.  Setting ``save=true`` persists the result to
@@ -453,9 +453,9 @@ async def reset_joy_mapping():
     The teleop node loads /opt/physicar/userdata/joy_mapping.json at startup; if
     we just delete the file the running node keeps its in-memory mapping
     until the next reboot.  To make the reset take effect immediately we
-    also send SIGTERM to physicar_joy_teleop — robot.launch.py /
-    sim.launch.py both run it with respawn=True, respawn_delay=2.0, so
-    it comes back ~2s later loading the yaml defaults (no file present).
+    also send SIGTERM to physicar_joy_teleop — real.launch.py runs it
+    with respawn=True, respawn_delay=2.0, so it comes back ~2s later
+    loading the yaml defaults (no file present).
     """
     import signal
 
@@ -494,12 +494,12 @@ async def reset_joy_mapping():
 
 
 # =============================================================================
-# /joy/enabled  - master toggle
-# /joy/status   - joy-specific status (currently just `enabled`)
+# /teleop/joy/enabled  - master toggle
+# /teleop/joy/status   - joy-specific status (currently just `enabled`)
 # =============================================================================
 
 class JoyEnabledRequest(BaseModel):
-    """Request body for POST /joy/enabled."""
+    """Request body for POST /teleop/joy/enabled."""
     enabled: bool = Field(..., description="True to engage joy_teleop, false to disable")
 
 
@@ -507,9 +507,9 @@ class JoyEnabledRequest(BaseModel):
 async def get_joy_status():
     """Return joy-specific status (currently just the `enabled` flag).
 
-    Generic teleop lock state (drive_engaged, camera_engaged, ...) is now served
-    by ``GET /teleop/status`` regardless of which teleop source (joy,
-    keyboard, web, ...) is currently asserting it.
+    The general lock state (drive_engaged, camera_engaged, ...) is on the topic
+    ``/teleop/status``, whichever teleop source (joy, keyboard, web, ...) is
+    currently asserting it.
     """
     bridge = get_ros_bridge()
     if not bridge.is_ready:
@@ -559,7 +559,7 @@ async def set_joy_enabled(req: JoyEnabledRequest):
     When disabled the node publishes nothing on `/teleop/speed`,
     `/teleop/steering`, `/teleop/camera/pan`, `/teleop/camera/tilt` and
     reports drive_engaged/camera_engaged=false in TeleopStatus.  Other publishers
-    (REST /control) regain full control immediately without
+    (POST /speed and the other write calls) regain full control immediately without
     needing to be restarted."""
     bridge = get_ros_bridge()
     if not bridge.is_ready:

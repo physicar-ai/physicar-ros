@@ -13,9 +13,10 @@ import os
 import subprocess
 import socket
 import re
+import threading
 import time
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from physicar_webserver.auth import get_password
@@ -35,6 +36,17 @@ _NET_WORKER = concurrent.futures.ThreadPoolExecutor(
 async def _off_loop(fn, *args):
     loop = asyncio.get_running_loop()
     return await loop.run_in_executor(_NET_WORKER, fn, *args)
+
+
+# What only looks (state, networks known so far, internet check) does not wait
+# behind a scan, a join or the internet check of another request.
+_NET_READER = concurrent.futures.ThreadPoolExecutor(
+    max_workers=4, thread_name_prefix="network-read")
+
+
+async def _read(fn, *args):
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(_NET_READER, fn, *args)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -128,11 +140,14 @@ def _decode_iw_ssid(raw: str) -> str:
         return raw
 
 
-def _parse_nmcli_scan() -> list[WifiNetwork]:
+_WIFI_LIST = ["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY,FREQ", "dev", "wifi", "list", "ifname", "wlan0"]
+
+
+def _start_wifi_scan() -> None:
     # Best-effort rescan. If the radio is busy or we just rescanned, nmcli
-    # may exit non-zero or hit timeout — that's fine, we'll fall through to
-    # the cached list query below. Treating rescan failure as fatal is the
-    # main reason the UI used to show "Scan failed" 1-in-5 times.
+    # may exit non-zero or hit timeout — that's fine, the cached list is read
+    # next. Treating rescan failure as fatal is the main reason the UI used
+    # to show "Scan failed" 1-in-5 times.
     try:
         subprocess.run(
             ["sudo", "nmcli", "dev", "wifi", "rescan", "ifname", "wlan0"],
@@ -141,11 +156,12 @@ def _parse_nmcli_scan() -> list[WifiNetwork]:
     except Exception:
         pass
 
+
+def _parse_nmcli_scan() -> list[WifiNetwork]:
+    _start_wifi_scan()
+
     try:
-        result = subprocess.run(
-            ["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY,FREQ", "dev", "wifi", "list", "ifname", "wlan0"],
-            capture_output=True, text=True, timeout=10
-        )
+        result = subprocess.run(_WIFI_LIST, capture_output=True, text=True, timeout=10)
         if result.returncode != 0:
             return []
     except Exception:
@@ -155,18 +171,35 @@ def _parse_nmcli_scan() -> list[WifiNetwork]:
         # Cached list empty — give the radio a moment and re-query once.
         time.sleep(1.5)
         try:
-            result = subprocess.run(
-                ["nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY,FREQ", "dev", "wifi", "list", "ifname", "wlan0"],
-                capture_output=True, text=True, timeout=10
-            )
+            result = subprocess.run(_WIFI_LIST, capture_output=True, text=True, timeout=10)
             if result.returncode != 0 or not result.stdout.strip():
                 return []
         except Exception:
             return []
+    return _parse_wifi_list(result.stdout)
 
+
+_wifi_scan_at = float("-inf")
+
+
+def _wifi_list_now(every: float) -> list[WifiNetwork]:
+    """The networks NetworkManager knows at this moment. A new scan is started
+    but not waited for: what it finds is in the next answers."""
+    global _wifi_scan_at
+    if time.monotonic() - _wifi_scan_at >= every:
+        _wifi_scan_at = time.monotonic()
+        threading.Thread(target=_start_wifi_scan, daemon=True).start()
+    try:
+        result = subprocess.run(_WIFI_LIST + ["--rescan", "no"], capture_output=True, text=True, timeout=10)
+    except Exception:
+        return []
+    return _parse_wifi_list(result.stdout)
+
+
+def _parse_wifi_list(text: str) -> list[WifiNetwork]:
     seen = set()
     networks: list[WifiNetwork] = []
-    for line in result.stdout.strip().split('\n'):
+    for line in text.strip().split('\n'):
         if not line.strip():
             continue
         parts = _nmcli_fields(line)
@@ -283,39 +316,64 @@ def _parse_iw_scan() -> list[WifiNetwork]:
 # Network info helpers
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _get_network_info() -> NetworkInfo:
-    def get_interface_info(interface: str) -> tuple[str, str]:
-        ip_addr = ""
-        mac_addr = ""
-        try:
-            result = subprocess.run(
-                ["ip", "addr", "show", interface],
-                capture_output=True, text=True, timeout=5
-            )
-            ip_match = re.search(r'inet (\d+\.\d+\.\d+\.\d+)', result.stdout)
-            if ip_match:
-                ip_addr = ip_match.group(1)
-            mac_match = re.search(r'link/ether ([0-9a-f:]+)', result.stdout)
-            if mac_match:
-                mac_addr = mac_match.group(1)
-        except Exception:
-            pass
-        return ip_addr, mac_addr
-
-    wifi_ip, wifi_mac = get_interface_info("wlan0")
-    eth_ip, eth_mac = get_interface_info("eth0")
-
-    wifi_ssid = ""
+def _nm_device(interface: str) -> dict[str, str]:
+    """What NetworkManager knows about an interface; {} if it does not manage it.
+    It answers at once, whereas `ip` and `iw` stand still while the radio scans
+    (up to 4 s, every time a page shows the Wi-Fi list)."""
     try:
         result = subprocess.run(
-            ["iw", "dev", "wlan0", "link"],
+            ["nmcli", "-t", "-f", "GENERAL.STATE,GENERAL.HWADDR,GENERAL.CON-UUID,IP4.ADDRESS", "device", "show", interface],
             capture_output=True, text=True, timeout=5
         )
-        ssid_match = re.search(r'SSID: (.+)', result.stdout)
-        if ssid_match:
-            wifi_ssid = ssid_match.group(1).strip()
+    except Exception:
+        return {}
+    fields = dict(line.split(":", 1) for line in result.stdout.splitlines() if ":" in line)
+    return {} if fields.get("GENERAL.STATE", "10").startswith("10 ") else fields
+
+
+def _interface_info(interface: str) -> tuple[str, str]:
+    """(IPv4 address, MAC) of an interface, '' where there is none."""
+    device = _nm_device(interface)
+    if device:
+        return (device.get("IP4.ADDRESS[1]", "").split("/")[0],
+                device.get("GENERAL.HWADDR", "").lower())
+    ip_addr = ""
+    mac_addr = ""
+    try:
+        result = subprocess.run(
+            ["ip", "addr", "show", interface],
+            capture_output=True, text=True, timeout=5
+        )
+        ip_match = re.search(r'inet (\d+\.\d+\.\d+\.\d+)', result.stdout)
+        if ip_match:
+            ip_addr = ip_match.group(1)
+        mac_match = re.search(r'link/ether ([0-9a-f:]+)', result.stdout)
+        if mac_match:
+            mac_addr = mac_match.group(1)
     except Exception:
         pass
+    return ip_addr, mac_addr
+
+
+def _wifi_ssid() -> str:
+    """Name of the network wlan0 is connected to, '' if none."""
+    device = _nm_device("wlan0")
+    if not device.get("GENERAL.STATE", "").startswith("100 "):
+        return ""
+    try:
+        result = subprocess.run(
+            ["nmcli", "-g", "802-11-wireless.ssid", "connection", "show", "uuid", device.get("GENERAL.CON-UUID", "")],
+            capture_output=True, text=True, timeout=5
+        )
+    except Exception:
+        return ""
+    return _nmcli_value(result.stdout)
+
+
+def _get_network_info() -> NetworkInfo:
+    wifi_ip, wifi_mac = _interface_info("wlan0")
+    eth_ip, eth_mac = _interface_info("eth0")
+    wifi_ssid = _wifi_ssid()
 
     try:
         hostname = socket.gethostname()
@@ -340,7 +398,7 @@ def _get_network_info() -> NetworkInfo:
 @router.get("/info", response_model=NetworkInfo)
 async def network_info():
     """Get current network information (IP, hostname, mDNS, connected SSID)."""
-    return await _off_loop(_network_info_blocking)
+    return await _read(_network_info_blocking)
 
 
 def _network_info_blocking() -> NetworkInfo:
@@ -372,17 +430,20 @@ def _network_info_blocking() -> NetworkInfo:
 
 
 @router.get("/wifi/scan", response_model=list[WifiNetwork])
-async def wifi_scan():
+async def wifi_scan(
+    wait: bool = Query(True, description="false: answer at once with the networks known so far, a new scan runs meanwhile"),
+    every: float = Query(15.0, description="with wait=false: no new scan within this many seconds after the last one"),
+):
     """Scan for available WiFi networks."""
     if _is_sim():
         return []
-    return await _off_loop(_parse_iw_scan)
+    return await (_off_loop(_parse_iw_scan) if wait else _read(_wifi_list_now, every))
 
 
 @router.get("/internet")
 async def internet_status():
     """Check internet connectivity via WiFi (wlan0) and Ethernet (eth0)."""
-    return await _off_loop(_internet_status_blocking)
+    return await _read(_internet_status_blocking)
 
 
 def _internet_status_blocking() -> dict:
@@ -398,20 +459,10 @@ def _internet_status_blocking() -> dict:
         return {"wifi": False, "ethernet": internet}
 
     def _check_interface(interface: str) -> bool:
-        try:
-            result = subprocess.run(
-                ["ip", "addr", "show", interface],
-                capture_output=True, text=True, timeout=3
-            )
-            if 'inet ' not in result.stdout:
-                return False
-        except Exception:
+        local_ip, _ = _interface_info(interface)
+        if not local_ip:
             return False
         try:
-            ip_match = re.search(r'inet (\d+\.\d+\.\d+\.\d+)', result.stdout)
-            if not ip_match:
-                return False
-            local_ip = ip_match.group(1)
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(2)
             s.bind((local_ip, 0))
@@ -498,7 +549,7 @@ async def cert_offer(request: Request):
 @router.get("/ap")
 async def ap_info():
     """Get AP (hotspot) information: SSID, password, URL, IP."""
-    return await _off_loop(_ap_info_blocking)
+    return await _read(_ap_info_blocking)
 
 
 def _ap_info_blocking() -> dict:
@@ -517,26 +568,14 @@ def _ap_info_blocking() -> dict:
         ap_ssid = socket.gethostname()
 
     ap_password = get_password()
-    ap_ip = "10.42.0.1"
-    active = False
-    try:
-        result = subprocess.run(
-            ["ip", "addr", "show", "ap0"],
-            capture_output=True, text=True, timeout=5
-        )
-        ip_match = re.search(r'inet (\d+\.\d+\.\d+\.\d+)', result.stdout)
-        if ip_match:
-            ap_ip = ip_match.group(1)
-            active = True
-    except Exception:
-        pass
+    ap_ip, _ = _interface_info("ap0")
 
     return {
         "ssid": ap_ssid,
         "password": ap_password,
-        "ip": ap_ip,
+        "ip": ap_ip or "10.42.0.1",
         "url": "physicar.local",
-        "active": active,
+        "active": bool(ap_ip),
     }
 
 
@@ -566,14 +605,72 @@ def _saved_wifi_names(ssid: str) -> list[str]:
     return names
 
 
+# A join is given up after 30 s. nmcli does that itself: stopped from here, only
+# sudo would end and nmcli would go on with the join.
+_JOIN = ["--wait", "30"]
+
+
+def _nmcli_with_password(args: list[str], password: str) -> subprocess.CompletedProcess:
+    """`sudo nmcli <args> <password>`. sudo writes every command line into the
+    system journal, so the password goes in through stdin."""
+    return subprocess.run(
+        ["sudo", "sh", "-c", 'IFS= read -r password; exec nmcli "$@" "$password"', "nmcli", *args],
+        input=password + "\n", capture_output=True, text=True, timeout=40)
+
+
+def _wifi_error(result: subprocess.CompletedProcess, credentials: str = "Wrong password") -> HTTPException:
+    """nmcli's words for a failed join → an answer a person can use."""
+    message = result.stderr or result.stdout
+    low = message.lower()
+    if result.returncode == 3:
+        return HTTPException(status_code=408, detail="Connection timeout. Try again.")
+    if "no network with ssid" in low or "network could not be found" in low:
+        # Not in NetworkManager's own list (any more): out of range, or the
+        # list the caller picked from was older.
+        return HTTPException(status_code=404, detail="Network not found. Rescan and try again.")
+    if any(x in low for x in ("password", "auth", "secrets")):
+        return HTTPException(status_code=401, detail=credentials)
+    # "Error: Connection activation failed: <reason>", then a hint about journalctl
+    reason = next((l for l in message.splitlines() if l.startswith("Error: ")), "")
+    reason = reason.removeprefix("Error: ").removeprefix("Connection activation failed: ")
+    return HTTPException(status_code=400, detail=reason or "Connection failed")
+
+
+# How the last join ended. The browser drops a request that is under way when an
+# address of the robot changes, as it does in a join: the page asks for it then.
+_last_join: dict = {}
+
+
+async def _join_wifi(join, request) -> dict:
+    def run() -> dict:
+        global _last_join
+        asked = request.model_dump(include={"ssid", "name"})
+        try:
+            result = join(request)
+            _last_join = {**asked, "status": 200, "detail": ""}
+            return result
+        except HTTPException as e:
+            _last_join = {**asked, "status": e.status_code, "detail": e.detail}
+            raise
+    try:
+        return await _off_loop(run)
+    finally:
+        _bump_network()
+
+
+@router.get("/wifi/last")
+async def wifi_last_join() -> dict:
+    """How the last join ended: {ssid or name as asked, status, detail}. While
+    one is under way the answer comes when it has ended."""
+    return await _off_loop(lambda: _last_join)
+
+
 @router.post("/wifi/connect")
 async def wifi_connect(request: WifiConnectRequest):
     """
     Connect to a WiFi network with NetworkManager (nmcli).
     """
-    result = await _off_loop(_wifi_connect_blocking, request)
-    _bump_network()   # returns only on success (every failure raises)
-    return result
+    return await _join_wifi(_wifi_connect_blocking, request)
 
 
 def _wifi_connect_blocking(request: WifiConnectRequest) -> dict:
@@ -589,8 +686,8 @@ def _wifi_connect_blocking(request: WifiConnectRequest) -> dict:
         if is_enterprise:
             con_name = f"wifi-{request.ssid[:20]}"
             run_cmd(["sudo", "nmcli", "connection", "delete", con_name], timeout=10)
-            cmd = [
-                "sudo", "nmcli", "connection", "add",
+            result = _nmcli_with_password([
+                "connection", "add",
                 "type", "wifi",
                 "con-name", con_name,
                 "ifname", "wlan0",
@@ -600,21 +697,14 @@ def _wifi_connect_blocking(request: WifiConnectRequest) -> dict:
                 "802-1x.eap", "peap",
                 "802-1x.phase2-auth", "mschapv2",
                 "802-1x.identity", request.identity,
-                "802-1x.password", request.password or "",
-            ]
-            result = run_cmd(cmd, timeout=30)
+                "802-1x.password",
+            ], request.password or "")
             if result.returncode == 0:
-                result = run_cmd(["sudo", "nmcli", "connection", "up", con_name], timeout=30)
+                result = run_cmd(["sudo", "nmcli", *_JOIN, "connection", "up", con_name], timeout=40)
                 if result.returncode == 0:
                     return {"success": True, "message": f"Connected to {request.ssid}"}
-                error_msg = result.stderr.strip()
                 run_cmd(["sudo", "nmcli", "connection", "delete", con_name], timeout=10)
-                if any(x in error_msg.lower() for x in ["password", "auth", "secrets"]):
-                    raise HTTPException(status_code=401, detail="Wrong username or password")
-                raise HTTPException(status_code=400, detail=error_msg or "Connection failed")
-            else:
-                error_msg = result.stderr.strip() or result.stdout.strip()
-                raise HTTPException(status_code=400, detail=error_msg or "Connection failed")
+            raise _wifi_error(result, "Wrong username or password")
         else:
             # nmcli cannot put a new password into a profile that already
             # exists for this network ("802-11-wireless-security.key-mgmt:
@@ -622,29 +712,24 @@ def _wifi_connect_blocking(request: WifiConnectRequest) -> dict:
             if request.password:
                 for saved_name in _saved_wifi_names(request.ssid):
                     run_cmd(["sudo", "nmcli", "connection", "delete", saved_name], timeout=10)
-            cmd = ["sudo", "nmcli", "dev", "wifi", "connect", request.ssid, "ifname", "wlan0"]
+            args = [*_JOIN, "dev", "wifi", "connect", request.ssid, "ifname", "wlan0"]
             if request.password:
-                cmd.extend(["password", request.password])
-            result = run_cmd(cmd, timeout=30)
+                result = _nmcli_with_password([*args, "password"], request.password)
+            else:
+                result = run_cmd(["sudo", "nmcli", *args], timeout=40)
             if result.returncode == 0:
                 return {"success": True, "message": f"Connected to {request.ssid}"}
-            error_msg = result.stderr.strip()
-            if "No network with SSID" in error_msg:
-                # Not in NetworkManager's own list (any more): out of range, or
-                # the list the caller picked from was older.
-                raise HTTPException(status_code=404, detail="Network not found. Rescan and try again.")
-            if "Secrets were required" in error_msg or "password" in error_msg.lower():
+            error = _wifi_error(result)
+            if error.status_code == 401 and request.password:
                 # nmcli keeps the profile it has just made: do not leave one
                 # with a wrong password behind.
-                if request.password:
-                    for saved_name in _saved_wifi_names(request.ssid):
-                        run_cmd(["sudo", "nmcli", "connection", "delete", saved_name], timeout=10)
-                raise HTTPException(status_code=401, detail="Wrong password")
-            raise HTTPException(status_code=400, detail=error_msg or "Connection failed")
+                for saved_name in _saved_wifi_names(request.ssid):
+                    run_cmd(["sudo", "nmcli", "connection", "delete", saved_name], timeout=10)
+            raise error
     except HTTPException:
         raise
     except subprocess.TimeoutExpired:
-        raise HTTPException(status_code=408, detail="Connection timeout")
+        raise HTTPException(status_code=408, detail="Connection timeout. Try again.")
     except FileNotFoundError:
         raise HTTPException(status_code=501, detail="nmcli not available")
 
@@ -673,7 +758,7 @@ def _run_cmd(cmd: list[str], timeout: int = 10) -> subprocess.CompletedProcess:
 @router.get("/wifi/saved", response_model=list[SavedConnection])
 async def wifi_saved_list():
     """List saved WiFi connections (NetworkManager)."""
-    return await _off_loop(_wifi_saved_list_blocking)
+    return await _read(_wifi_saved_list_blocking)
 
 
 def _wifi_saved_list_blocking() -> list[SavedConnection]:
@@ -720,7 +805,7 @@ def _wifi_saved_list_blocking() -> list[SavedConnection]:
     return saved
 
 
-@router.delete("/wifi/saved/{name}")
+@router.delete("/wifi/saved/{name:path}")
 async def wifi_saved_delete(name: str):
     """Delete a saved WiFi connection by NetworkManager connection name."""
     result = await _off_loop(_wifi_saved_delete_blocking, name)
@@ -757,9 +842,7 @@ async def wifi_activate(request: WifiActivateRequest):
     the credentials (PSK/EAP/identity) stored, so we just `nmcli connection
     up` it instead of re-prompting the user for a password.
     """
-    result = await _off_loop(_wifi_activate_blocking, request)
-    _bump_network()   # returns only on success (every failure raises)
-    return result
+    return await _join_wifi(_wifi_activate_blocking, request)
 
 
 def _wifi_activate_blocking(request: WifiActivateRequest) -> dict:
@@ -767,21 +850,19 @@ def _wifi_activate_blocking(request: WifiActivateRequest) -> dict:
         raise HTTPException(status_code=501, detail="WiFi control not available in simulation mode")
     try:
         result = _run_cmd(
-            ["sudo", "nmcli", "connection", "up", request.name, "ifname", "wlan0"],
-            timeout=30,
+            ["sudo", "nmcli", *_JOIN, "connection", "up", request.name, "ifname", "wlan0"],
+            timeout=40,
         )
         if result.returncode != 0:
             err = (result.stderr or result.stdout).strip()
             low = err.lower()
             if "unknown connection" in low or "not found" in low:
                 raise HTTPException(status_code=404, detail=f"Connection '{request.name}' not found")
-            if "secrets" in low or "password" in low or "auth" in low:
-                # Stored secret missing/invalid — ask UI to fall back to password prompt.
-                raise HTTPException(status_code=401, detail="Saved credentials invalid; password required")
-            raise HTTPException(status_code=400, detail=err or "Activate failed")
+            # 401: stored secret missing/invalid — the UI falls back to its password prompt.
+            raise _wifi_error(result, "Saved credentials invalid; password required")
         return {"success": True, "message": f"Activated {request.name}"}
     except subprocess.TimeoutExpired:
-        raise HTTPException(status_code=408, detail="Activate timeout")
+        raise HTTPException(status_code=408, detail="Connection timeout. Try again.")
     except FileNotFoundError:
         raise HTTPException(status_code=501, detail="nmcli not available")
 
@@ -889,6 +970,7 @@ class _NetworkBroadcaster:
         self._subscribers.discard(q)
 
     def bump(self):
+        self._last_payload = None   # from before the change: not for a page that comes now
         self._wake.set()
 
     def _ensure_running(self):
@@ -907,6 +989,10 @@ class _NetworkBroadcaster:
             while self._subscribers:
                 try:
                     snap = await _build_snapshot()
+                    if self._wake.is_set():
+                        # changed while it was collected: this may still be the old state
+                        self._wake.clear()
+                        continue
                     payload = _json.dumps(snap, default=str, sort_keys=True)
                     if payload != self._last_payload:
                         self._last_payload = payload

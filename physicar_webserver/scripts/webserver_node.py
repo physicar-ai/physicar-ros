@@ -132,6 +132,9 @@ class WebServerNode(Node):
             port=8000,
             log_level='info',
             access_log=False,
+            # longer than nginx keeps its idle connections to us (60 s): with uvicorn's 5 s a command
+            # sent just when the connection is being closed was answered with 503 and lost
+            timeout_keep_alive=75,
         )
         self._server = uvicorn.Server(config)
         self._server.run()

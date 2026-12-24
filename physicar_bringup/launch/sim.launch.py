@@ -16,14 +16,13 @@ Compared to real.launch.py, the following are EXCLUDED:
   - physicar_driver (serial/Yahboom board)
   - physicar_camera (libcamera)
   - physicar_lidar (serial LiDAR)
-  - audio_node (no audio hardware)
-  - setup_audio / setup_hotspot / setup_nginx
+  - setup_audio (no audio hardware)
 
 The following run identically to the real robot:
   - robot_state_publisher (TF from URDF)
   - scan_filter (/scan → /scan_filtered)
   - laser_odom (LiDAR-based /odom/laser — Point-to-Line ICP)
-  - ekf_filter_node (fuses laser_odom + IMU → /odom)
+  - ekf_filter_node (/odom/laser + IMU → /odom + TF)
   - webserver_node (REST API on port 8000)
 
 Provided by the simulator (in place of physicar_driver and the camera):
@@ -31,13 +30,11 @@ Provided by the simulator (in place of physicar_driver and the camera):
   - /battery_state (always full: 8.4V, 100%, 1Hz)
   - /camera/image_raw/compressed
 
-Audio in SIM:
-  - No audio_node (no USB audio hardware)
-  - Webserver streams /audio topic via SSE at /audio
-  - gzweb plays audio in browser via Web Audio API
+Audio in SIM: the web server sends the play commands to the browser (SSE
+/audio/events), the 3D view plays them.
 
 Topic parity — ALL topics available in both real and SIM modes:
-  /speed, /steering, /camera/pan, /camera/tilt, /audio,
+  /speed, /steering, /camera/pan, /camera/tilt,
   /imu, /camera/image_raw/compressed, /scan, /scan_filtered, /odom, /clock,
   /joint_states, /battery_state
 """
@@ -132,7 +129,7 @@ def generate_launch_description():
     )
 
     # Laser Odometry → /odom/laser (raw, no TF)
-    # Point-to-Line ICP scan matching. EKF fuses with IMU → /odom + TF.
+    # Point-to-Line ICP scan matching, helped by the gyro (/imu).
     laser_odom = Node(
         package='physicar_laser_odom',
         executable='laser_odom_node',
@@ -153,15 +150,14 @@ def generate_launch_description():
         respawn_delay=2.0,
     )
 
-    # EKF: fuses laser odom (/odom/laser) + IMU (/imu) → /odom + TF
-    ekf_config = os.path.join(pkg_bringup, 'config', 'ekf_params.yaml')
-    ekf_node = Node(
-        package='robot_localization',
-        executable='ekf_node',
+    # /odom + TF: carries the last scan's pose on to the present moment with its speed and the gyro (/imu).
+    # The node keeps the name it had when robot_localization's ekf_node did this.
+    odom_node = Node(
+        package='physicar_laser_odom',
+        executable='odom_node',
         name='ekf_filter_node',
         output='log',
-        parameters=[ekf_config, {'use_sim_time': True}],
-        remappings=[('odometry/filtered', '/odom')],
+        parameters=[{'use_sim_time': True}],
         respawn=True,
         respawn_delay=2.0,
     )
@@ -195,7 +191,7 @@ def generate_launch_description():
          robot_state_publisher, 'robot_state_publisher'),
         ('physicar_bringup', 'scan_filter_node', scan_filter, 'scan_filter'),
         ('physicar_laser_odom', 'laser_odom_node', laser_odom, 'laser_odom'),
-        ('robot_localization', 'ekf_node', ekf_node, 'ekf_node'),
+        ('physicar_laser_odom', 'odom_node', odom_node, 'odom'),
         ('physicar_webserver', 'webserver_node.py', webserver_node, 'webserver'),
         ('physicar_bringup', 'topic_watchdog_node',
          topic_watchdog, 'topic_watchdog'),
@@ -206,18 +202,6 @@ def generate_launch_description():
             print(f"[sim.launch] SKIPPING {label}: executable '{exe}' not found "
                   f"in package '{pkg}' — run colcon build to restore it",
                   file=sys.stderr)
-    # EKF activator — robot_localization 3.11 made ekf_node a lifecycle node that publishes nothing
-    # until it is configured and activated (scripts/ekf_activate.py). A plain process like the tools
-    # server; with an older robot_localization it has nothing to do.
-    ekf_activate_py = '/opt/physicar/src/physicar-ros/physicar_bringup/scripts/ekf_activate.py'
-    if os.path.isfile(ekf_activate_py):
-        actions.append(ExecuteProcess(
-            cmd=['/usr/bin/python3', ekf_activate_py],
-            name='ekf_activator',
-            output='log',
-            respawn=True,
-            respawn_delay=2.0,
-        ))
     # AI chat tool-call server (FastAPI :9004) — a plain process, not a ROS
     # node. respawn makes it effectively immortal: /reload exits on purpose
     # and crashes both come back with a fresh interpreter within a second.

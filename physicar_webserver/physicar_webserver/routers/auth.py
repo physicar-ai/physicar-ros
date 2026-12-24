@@ -82,9 +82,8 @@ async def reset_password():
     Reset the console password to its built-in default.
 
     Removes /opt/physicar/userdata/password and reboots the host. After reboot
-    physicar.sh recomputes the password from the serial-number hash
-    (production) or falls back to "physicar" (DEV/SIM), and rewrites the
-    nginx auth maps so SSH/AP/web all converge on the new value.
+    physicar.sh takes the password made from the board's serial number again and
+    sets it for SSH, the hotspot and the web login.
     """
     from physicar_webserver.sim import reject_in_sim
     reject_in_sim("reset console password")

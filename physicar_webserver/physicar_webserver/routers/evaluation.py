@@ -143,23 +143,44 @@ async def run(req: RunRequest):
     queue: asyncio.Queue = asyncio.Queue()
 
     async def pump(stream, name):
-        win_start, win_count, dropped = time.monotonic(), 0, 0
+        win_start, win_count, dropped, last, timer = time.monotonic(), 0, 0, "", None
+
+        def flush():
+            # the last dropped line is sent after all: what a program prints at the end (its result) is not lost
+            # because it printed a lot just before
+            nonlocal dropped, timer
+            if timer:
+                timer.cancel()
+                timer = None
+            if dropped > 1:
+                queue.put_nowait({"phase": "log", "stream": name,
+                                  "line": f"... ({dropped - 1} lines dropped)", "truncated": True})
+            if dropped:
+                queue.put_nowait({"phase": "log", "stream": name, "line": last})
+            dropped = 0
+
         while True:
-            raw = await stream.readline()
+            try:
+                raw = await stream.readline()
+            except ValueError:
+                # 64 KB without a newline (a program that redraws one line with "\r"): not a log line — read on.
+                # Without a reader every later line would be lost and the program would block at a print.
+                continue
+            now = time.monotonic()
+            if not raw or now - win_start >= 1.0:
+                flush()
             if not raw:
                 break
-            line = raw.decode("utf-8", errors="replace").rstrip("\n")
-            now = time.monotonic()
             if now - win_start >= 1.0:
-                if dropped:
-                    await queue.put({"phase": "log", "stream": name,
-                                     "line": f"... ({dropped} lines dropped)", "truncated": True})
-                win_start, win_count, dropped = now, 0, 0
+                win_start, win_count = now, 0
+            line = raw.decode("utf-8", errors="replace").rstrip("\n")[:_LINE_MAX]
             if win_count >= _RATE_MAX:
-                dropped += 1
+                if not dropped:     # one timer per second: when nothing more comes, the last line goes out then
+                    timer = asyncio.get_running_loop().call_later(max(0.0, win_start + 1.0 - now), flush)
+                dropped, last = dropped + 1, line
                 continue
             win_count += 1
-            await queue.put({"phase": "log", "stream": name, "line": line[:_LINE_MAX]})
+            await queue.put({"phase": "log", "stream": name, "line": line})
 
     async def backstop():
         # bounds the whole run: the leader and whatever keeps its output open

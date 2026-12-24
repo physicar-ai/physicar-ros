@@ -14,10 +14,11 @@ Group=physicar
 WorkingDirectory=/home/physicar/physicar_ws
 Environment=PORT=5000 PYTHONUNBUFFERED=1 PYTHONPYCACHEPREFIX=/opt/physicar/pycache
 # Waits for the robot's web API first: this unit starts together with the robot software,
-# well before the API answers, and a command that talks to the robot would fail.
+# well before the API answers, and a command that talks to the robot would fail. Then for the
+# first camera picture and LiDAR scan, 10 tries: they may come some seconds after the API.
 # The shell writes startup.log itself (truncate on start), as the physicar user —
 # the file stays the user's (systemd's own redirect would be root's)
-ExecStart=/bin/bash -ic '[ -s /opt/physicar/userdata/startup.sh ] || exit 0; until curl -sf -m 2 -o /dev/null http://127.0.0.1:8000/health; do sleep 1; done; exec bash /opt/physicar/userdata/startup.sh > /opt/physicar/userdata/startup.log 2>&1'
+ExecStart=/bin/bash -ic '[ -s /opt/physicar/userdata/startup.sh ] || exit 0; until curl -sf -m 2 -o /dev/null http://127.0.0.1:8000/health; do sleep 1; done; for i in {1..10}; do curl -sf -m 1 -o /dev/null http://127.0.0.1:8000/camera && curl -sf -m 1 -o /dev/null http://127.0.0.1:8000/lidar && break; sleep 1; done; exec bash /opt/physicar/userdata/startup.sh > /opt/physicar/userdata/startup.log 2>&1'
 # No Restart=: these are the user's commands (they may drive the car). Running them
 # again is the user's call: sudo systemctl restart physicar-startup, or a reboot.
 KillMode=control-group

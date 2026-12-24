@@ -201,7 +201,8 @@ for v in json.load(sys.stdin).get("allVersions", {}):
 print(".".join(map(str, max(vs))) if vs else "")' "$_ext_major" 2>/dev/null)
 if [ -n "$_ext_want" ]; then
   _ext_out=$(timeout 60 sudo -u physicar code-server --install-extension "physicar.physicar-ext@$_ext_want" --force 2>&1) || true
-  echo "$_ext_out" | grep -i "successfully installed\|already installed\|Error\|Failed" | head -3 | sed 's/^/[ext] /'
+  # everything but the noise: when it fails, the reason stands in a line of its own
+  echo "$_ext_out" | grep -v '^[[:space:]]*$\|^[[:space:]]*at \|^Installing extension\|DeprecationWarning\|--trace-deprecation' | head -4 | sed 's/^/[ext] /'
 else
   echo "[ext] no physicar-ext ${_ext_major}.x on open-vsx (or offline) - keeping the installed version"
 fi
@@ -233,6 +234,15 @@ timeout 25 sudo -u physicar code-server --list-extensions 2>/dev/null | grep -qi
   || timeout 60 sudo -u physicar code-server --install-extension ms-toolsai.jupyter \
     >/dev/null 2>&1 || true
 
+# Jupyter kernel of the notebooks (install-sim.sh registers it in the image): copied again when the
+# checkout's file differs
+_krn_src="$DEPLOY_DIR/../jupyter-kernel.json"
+_krn_dst="/home/physicar/.local/share/jupyter/kernels/physicar-ai/kernel.json"
+if [ -f "$_krn_src" ] && ! cmp -s "$_krn_src" "$_krn_dst" 2>/dev/null; then
+  sudo -u physicar mkdir -p "$(dirname "$_krn_dst")"
+  sudo -u physicar cp "$_krn_src" "$_krn_dst"
+fi
+
 # ── Stale X lock cleanup (persistent container — /tmp survives restarts) ──
 # After an instance stop→resume (or container restart), a leftover
 # /tmp/.X1-lock and /tmp/.X11-unix/X1 from the previous Xvfb make Xvfb
@@ -250,6 +260,9 @@ fi
 if [ ! -f /opt/physicar/userdata/startup.sh ]; then
   sudo install -o physicar -g physicar -m 644 /dev/null /opt/physicar/userdata/startup.sh
 fi
+
+# The start view of RViz
+bash "$DEPLOY_DIR/../vnc/rviz-default.sh"
 
 # Start supervisord
 supervisord -c "$CONF"

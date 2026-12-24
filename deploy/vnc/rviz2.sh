@@ -1,6 +1,6 @@
 #!/bin/bash
 # RViz on the VNC desktop (display :1) with the Navigation tutorial view (map, costmaps, plans, laser scan — the
-# displays the ROS 2 course uses), opened by the panel's RViz button (tint2rc) and by the PhysiCar
+# displays the ROS 2 pages use), opened by the panel's RViz button (tint2rc) and by the PhysiCar
 # panel's Navigation tutorial (▶ SLAM / ▶ Nav2). Neither starts it from a terminal, so it is run
 # through an interactive bash: ~/.bashrc gives it exactly the terminal's environment (ROS 2, this
 # machine's DDS setup, VirtualGL on the robot). One at a time: with a second instance beside the

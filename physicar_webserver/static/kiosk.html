@@ -160,7 +160,7 @@
                 <div class="net-tab-panel" id="nettab-bluetooth">
                     <div class="network-info">
                         <div class="bt-list bt-list-card" id="bt-paired-main"><div class="bt-empty">No paired devices</div></div>
-                        <div class="net-pane-actions"><button class="net-cta-btn secondary" onclick="btOpenManage()">Add Device</button></div>
+                        <div class="net-pane-actions"><div class="list-pages" id="bt-paired-pages" hidden></div><button class="net-cta-btn secondary" onclick="btOpenManage()">Add Device</button></div>
                     </div>
                 </div>
             </div>
@@ -209,9 +209,9 @@
                         <div class="st-overlay">Camera</div>
                         <div class="st-sel-tr">
                             <select id="cam-res" class="st-select" onchange="changeCameraRes()">
-                                <option value="480" selected>480p</option>
-                                <option value="320">320p</option>
-                                <option value="160">160p</option>
+                                <option value="480" selected>360p</option>
+                                <option value="320">240p</option>
+                                <option value="160">120p</option>
                             </select>
                         </div>
                     </div>
@@ -220,9 +220,9 @@
                         <div class="st-overlay">LiDAR</div>
                         <div class="st-sel-tr">
                             <select id="lidar-step" class="st-select" onchange="changeLidarStep()">
-                                <option value="0.5">0.5&deg;</option>
+                                <option value="0.5" selected>0.5&deg;</option>
                                 <option value="1">1&deg;</option>
-                                <option value="3" selected>3&deg;</option>
+                                <option value="3">3&deg;</option>
                                 <option value="5">5&deg;</option>
                                 <option value="10">10&deg;</option>
                             </select>
@@ -355,6 +355,7 @@
         <div class="wifi-popup">
             <div class="wifi-popup-header">
                 <h3>Internet (WiFi)</h3>
+                <div class="list-pages" id="wifi-pages" hidden></div>
                 <button class="wifi-popup-close" id="wifi-popup-close" onclick="closeWifiPopup()">×</button>
             </div>
             <div class="wifi-popup-list" id="wifi-popup-list">
@@ -368,15 +369,15 @@
         <div class="wifi-popup">
             <div class="wifi-popup-header">
                 <h3>Add Bluetooth Device</h3>
+                <div class="list-pages" id="bt-found-pages" hidden></div>
                 <div style="display:flex;align-items:center;gap:8px">
-                    <button class="net-btn" id="bt-rescan" onclick="btScan()" title="Scan">↻</button>
+                    <button class="net-btn" id="bt-rescan" onclick="btFoundAnew()" title="Scan">↻</button>
                     <button class="wifi-popup-close" onclick="btCloseManage()">×</button>
                 </div>
             </div>
             <div class="wifi-popup-list">
                 <div class="bt-section-title">Available</div>
                 <div class="bt-list" id="bt-scan-list"><div class="bt-empty">Scanning…</div></div>
-            </div>
             </div>
         </div>
     </div>
@@ -396,7 +397,7 @@
         <div class="modal-content">
             <div class="modal-header"><h3>Mapping</h3><button class="wifi-popup-close" onclick="closeKioskJoyModal()">×</button></div>
             <div class="joy-map-list" id="kiosk-joy-map"></div>
-            <div class="settings-hint">Tap <b>Capture</b> on a row, then move/press the control on your gamepad to bind it.</div>
+            <div class="settings-hint">Tap a card, then move/press the control on your gamepad to bind it.</div>
         </div>
     </div>
 
@@ -414,16 +415,16 @@
             <div class="modal-header">
                 <h3>Connect to <span id="modal-ssid">Network</span></h3>
             </div>
-            <div class="status-msg" id="status-msg"></div>
-            <div class="identity-input-wrapper hidden" id="identity-wrapper">
-                <input type="text" class="password-input" id="wifi-identity" placeholder="Username (ID)" style="letter-spacing:normal" onkeydown="if(event.key==='Enter')document.getElementById('wifi-password').focus()">
-            </div>
             <div class="password-input-wrapper">
+                <div class="identity-input-wrapper hidden" id="identity-wrapper">
+                    <input type="text" class="password-input" id="wifi-identity" placeholder="Username (ID)" style="letter-spacing:normal" onkeydown="if(event.key==='Enter')document.getElementById('wifi-password').focus()">
+                </div>
                 <input type="password" class="password-input" id="wifi-password" placeholder="Enter password" onkeydown="if(event.key==='Enter')connectWifi()">
                 <button class="btn-show-pw" id="btn-show-modal-pw" onclick="toggleModalPassword()">👁</button>
             </div>
             <div class="keyboard" id="keyboard"></div>
             <div class="modal-actions">
+                <div class="status-msg" id="status-msg"></div>
                 <button class="btn-cancel" id="btn-cancel" onclick="closeModal()">Cancel</button>
                 <button class="btn-connect" id="btn-connect" onclick="connectWifi()">Connect</button>
             </div>
@@ -436,13 +437,13 @@
             <div class="modal-header">
                 <h3>Change Password</h3>
             </div>
-            <div class="status-msg" id="kiosk-pw-status"></div>
             <div class="password-input-wrapper">
                 <input type="password" class="password-input" id="kiosk-pw-new" placeholder="New password (8–63 chars)" autocomplete="new-password" onfocus="kioskPwFocus(this)" oninput="kioskPwSanitize(this)" onkeydown="if(event.key==='Enter')changeConsolePassword()">
                 <button class="btn-show-pw" id="btn-show-kiosk-pw" onclick="toggleKioskPwVisible()">👁</button>
             </div>
             <div class="keyboard" id="keyboard-pw"></div>
             <div class="modal-actions">
+                <div class="status-msg" id="kiosk-pw-status"></div>
                 <button class="btn-cancel" onclick="closePasswordModal()">Cancel</button>
                 <button class="btn-connect" id="btn-pw-change" onclick="changeConsolePassword()">Change</button>
             </div>
@@ -483,6 +484,25 @@
     (function () {
         'use strict';
         const LS_KEY = 'kiosk-panel';
+        // The rear screen's own browser forgets everything when the robot is
+        // switched off: there the robot keeps these (routers/kiosk.py) and puts
+        // them into the page. A page opened elsewhere keeps its own, as before.
+        const CHOICES = ['cam-res', 'lidar-step', 'lidar-range'];
+        const REAR = location.hostname === 'localhost';
+        if (REAR) Object.entries(JSON.parse(document.body.dataset.view || '{}')).forEach(([k, v]) => localStorage.setItem(k, v));
+        function keepView() {
+            if (!REAR) return;
+            const view = {};
+            [LS_KEY, ...CHOICES].forEach(k => { const v = localStorage.getItem(k); if (v) view[k] = v; });
+            fetch('/kiosk/view', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(view) }).catch(() => {});
+        }
+        CHOICES.forEach(id => $(id).addEventListener('change', keepView));
+        // A press beside a choice opens the nearest one.
+        document.querySelectorAll('.st-sel-tr').forEach(box => box.addEventListener('click', e => {
+            if (e.target !== box) return;
+            const far = s => { const r = s.getBoundingClientRect(); return Math.abs(r.x + r.width / 2 - e.clientX); };
+            [...box.children].sort((a, b) => far(a) - far(b))[0].showPicker();
+        }));
         let ctrlInited = false;
         let studioActive = false;
 
@@ -492,7 +512,7 @@
             document.getElementById('page-control').classList.add('active');
             if (!ctrlInited) {
                 ctrlInited = true;
-                ['cam-res', 'lidar-step', 'lidar-range'].forEach(id => {
+                CHOICES.forEach(id => {
                     const v = localStorage.getItem(id);
                     if (v && $(id)) $(id).value = v;
                 });
@@ -519,9 +539,15 @@
             btn.addEventListener('click', () => {
                 const panel = btn.dataset.panel;
                 try { localStorage.setItem(LS_KEY, panel); } catch (e) {}
+                keepView();
                 if (panel === 'studio') studioEnter(); else studioLeave();
             });
         });
+
+        // sensors.js restarts the camera whenever the robot answers again: here
+        // only while the Console is open.
+        const onUp = RobotWatcher.onUp;
+        RobotWatcher.onUp = () => { if (studioActive) onUp(); };
 
         // Custom vertical max-speed slider (form-control styling is unreliable
         // on this chromium, so it is plain divs + pointer events).

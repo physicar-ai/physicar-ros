@@ -8,7 +8,7 @@
 
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
 
-  <!-- ========== REAR WHEEL MACRO (Passive) ========== -->
+  <!-- ========== REAR WHEEL MACRO (Drive) ========== -->
   <xacro:macro name="rear_wheel" params="prefix y_offset wheel_radius wheel_width rpy_yaw x_offset visual_y_offset">
     <link name="${prefix}_wheel_link">
       <inertial>

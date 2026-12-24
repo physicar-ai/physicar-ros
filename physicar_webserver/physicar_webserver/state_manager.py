@@ -665,7 +665,7 @@ class StateManager:
         }
     
     def _get_camera_resolution(self) -> str:
-        """Get camera resolution from ROS camera node parameters."""
+        """Size of the published pictures, from the camera node's parameters."""
         if not hasattr(self, '_cached_resolution'):
             self._cached_resolution = None
         
@@ -689,7 +689,7 @@ class StateManager:
                     ready = client.service_is_ready()
             if ready:
                 request = GetParameters.Request()
-                request.names = ['width', 'height']
+                request.names = ['undistort.out_width', 'undistort.out_height']
                 future = client.call_async(request)
                 
                 # Wait with timeout
@@ -709,8 +709,8 @@ class StateManager:
         except Exception:
             pass
         
-        # Fallback to default
-        return "480x320"
+        # The simulator has no camera node: its pictures have the same size
+        return "480x360"
     
     # -------------------------------------------------------------------------
     # Camera Image

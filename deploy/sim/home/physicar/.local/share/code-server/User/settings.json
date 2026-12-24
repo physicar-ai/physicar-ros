@@ -29,6 +29,9 @@
   "telemetry.telemetryLevel": "off",
   "chat.viewSessions.orientation": "stacked",
   "terminal.integrated.initialHint": false,
+  "terminal.integrated.stickyScroll.enabled": false,
+  "workbench.hover.delay": 1000,
+  "editor.hover.delay": 1000,
   "remote.autoForwardPorts": false,
   "remote.otherPortsAttributes": {
     "onAutoForward": "silent"

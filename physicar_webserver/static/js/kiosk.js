@@ -9,10 +9,6 @@
         let selectedSecurity = '';
         let apPasswordRaw = '';
         let apPasswordVisible = false;
-        // True when the password modal was opened by clicking an item in the
-        // wifi list popup (vs. opened directly). Cancel should then re-open
-        // the popup so the user can pick a different SSID.
-        let _wifiModalFromPopup = false;
 
         // ─────────────────────────────────────────────────────────────────────
         // Confirm modal (replaces native confirm())
@@ -25,23 +21,60 @@
         // travelled < 12px since pointerdown and nothing scrolled in the last
         // 150ms. Keyboard-driven clicks (detail === 0) are never filtered.
         (function () {
-            let downX = 0, downY = 0, lastScrollT = 0;
+            let downX = 0, downY = 0, downT = 0, clickT = 0, lastScrollT = 0, choiceT = -1000, closesChoice = false;
+            // The press that closes an open choice does nothing else (unless it hits a
+            // button). The browser has already closed it when the press gets here:
+            // note until when it was open.
+            const watchChoice = () => {
+                if (!document.querySelector('select:open')) return;
+                choiceT = performance.now();
+                setTimeout(watchChoice, 100);
+            };
             document.addEventListener('pointerdown', (e) => {
-                downX = e.clientX; downY = e.clientY;
+                downX = e.clientX; downY = e.clientY; downT = performance.now();
+                closesChoice = downT - choiceT < 250 && !e.target.closest('button');
+            }, true);
+            // A press longer than ~0.6s is a "long press" to the browser, which
+            // sends no click for it: a slow, firm press did nothing. Click for it
+            // when the finger leaves where it went down.
+            document.addEventListener('pointerup', (e) => {
+                const now = performance.now(), start = downT;
+                setTimeout(watchChoice, 150);
+                if (e.pointerType !== 'touch' || now - start < 500 || now - lastScrollT < 150 || closesChoice) return;
+                if (Math.hypot(e.clientX - downX, e.clientY - downY) > 12) return;
+                setTimeout(() => {
+                    if (clickT > start || e.target.closest(':disabled')) return;   // the browser did send one, or there is none
+                    if (e.target.tagName === 'SELECT') e.target.showPicker();
+                    else e.target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+                }, 60);
             }, true);
             document.addEventListener('scroll', () => {
                 lastScrollT = performance.now();
             }, true);
             document.addEventListener('click', (e) => {
+                clickT = performance.now();
                 if (!e.isTrusted || e.detail === 0) return;
                 const moved = Math.hypot(e.clientX - downX, e.clientY - downY) > 12;
                 const justScrolled = performance.now() - lastScrollT < 150;
-                if (moved || justScrolled) {
+                if (moved || justScrolled || closesChoice) {
                     e.preventDefault();
                     e.stopPropagation();
                 }
             }, true);
         })();
+
+        // The browser reopens a broken stream by itself, but gives it up for good
+        // when it gets an error for an answer (nginx, while the web server
+        // restarts): then it is opened anew here.
+        function openStream(url, onMessage) {
+            let es = null, timer = null;
+            (function open() {
+                es = new EventSource(url);
+                es.onmessage = onMessage;
+                es.onerror = () => { if (es.readyState === EventSource.CLOSED) timer = setTimeout(open, 3000); };
+            })();
+            return { close() { clearTimeout(timer); es.close(); } };
+        }
 
         function confirmModal(message, opts) {
           opts = opts || {};
@@ -113,7 +146,7 @@
             } else if (tab === 'ap') {
                 loadApInfo();
             } else if (tab === 'bluetooth') {
-                btRefresh();
+                btPairedAnew();
             }
         }
         
@@ -232,6 +265,7 @@
                 const res = await fetch('/network/internet');
                 const data = await res.json();
                 applyInternetStatus(data);
+                return true;
             } catch (e) {
                 console.error('Failed to load internet status:', e);
             }
@@ -254,11 +288,13 @@
         }
         
         // Toast notification
+        let _toastTimer = null;
         function showToast(message, type) {
             const toast = document.getElementById('toast');
             toast.textContent = message;
-            toast.className = 'toast ' + type + ' show';
-            setTimeout(() => { toast.classList.remove('show'); }, 3000);
+            toast.className = 'toast ' + (type === true ? 'error' : type || 'success') + ' show';
+            clearTimeout(_toastTimer);
+            _toastTimer = setTimeout(() => { toast.classList.remove('show'); }, 3000);
         }
         
         // Status message in modal
@@ -305,8 +341,7 @@
             ]
         };
         
-        // Active keyboard target — set when an input gains focus.
-        // Default to wifi-password (the original WiFi modal behavior).
+        // Active keyboard target — the text field that was last chosen.
         let activeKbTarget = null;
         const KB_INPUT_IDS = ['wifi-password', 'wifi-identity', 'kiosk-pw-new'];
         const KB_RENDER_IDS = ['keyboard', 'keyboard-pw'];
@@ -349,28 +384,62 @@
                 const kb = document.getElementById(id);
                 if (!kb) return;
                 kb.innerHTML = buildHtml(layoutFor(id));
-                kb.querySelectorAll('.key').forEach(el => {
-                    el.addEventListener('click', () => handleKey(el.dataset.key, kb));
-                });
             });
         }
+
+        // A key acts when the finger goes down, each finger for itself: the
+        // browser's click loses both letters when two thumbs overlap, and every
+        // press longer than ~0.6s. A press in a gap goes to the nearest key.
+        // The text field keeps its focus. Holding ⌫ goes on deleting.
+        KB_RENDER_IDS.forEach(id => {
+            const kb = document.getElementById(id);
+            if (!kb) return;
+            const release = new Map();   // pointer → what to do when it leaves
+            const nearestKey = (x, y) => {
+                let best = null, bestD = 30 * 30;
+                kb.querySelectorAll('.key').forEach(el => {
+                    const r = el.getBoundingClientRect();
+                    const dx = Math.max(r.left - x, 0, x - r.right), dy = Math.max(r.top - y, 0, y - r.bottom);
+                    if (dx * dx + dy * dy < bestD) { bestD = dx * dx + dy * dy; best = el; }
+                });
+                return best;
+            };
+            ['touchstart', 'mousedown'].forEach(t => kb.addEventListener(t, (e) => e.preventDefault(), { passive: false }));
+            kb.addEventListener('pointerdown', (e) => {
+                const el = nearestKey(e.clientX, e.clientY);
+                if (!el) return;
+                let repeat = null;
+                el.classList.add('pressed');
+                release.set(e.pointerId, () => { el.classList.remove('pressed'); clearTimeout(repeat); });
+                if (el.dataset.key === '⌫') {
+                    const again = () => { handleKey('⌫', kb); repeat = setTimeout(again, 80); };
+                    repeat = setTimeout(again, 500);
+                }
+                handleKey(el.dataset.key, kb);
+            });
+            ['pointerup', 'pointercancel'].forEach(t => window.addEventListener(t, (e) => {
+                if (release.has(e.pointerId)) { release.get(e.pointerId)(); release.delete(e.pointerId); }
+            }));
+        });
 
         function handleKey(key, kbEl) {
             if (isConnecting) return; // Block input while connecting
 
             // Pick the input bound to this keyboard.
             // - keyboard-pw → kiosk-pw-new
-            // - keyboard    → focused wifi-identity / wifi-password (default password)
+            // - keyboard    → the last chosen of wifi-identity / wifi-password (default password)
             let input;
             if (kbEl && kbEl.id === 'keyboard-pw') {
                 input = document.getElementById('kiosk-pw-new');
             } else {
                 const identityInput = document.getElementById('wifi-identity');
-                const passwordInput = document.getElementById('wifi-password');
-                input = (document.activeElement === identityInput) ? identityInput : passwordInput;
+                input = (activeKbTarget === identityInput) ? identityInput : document.getElementById('wifi-password');
             }
             if (!input) return;
-            let val = input.value;
+            if (document.activeElement !== input) input.focus();
+            // Write where the cursor is; what is selected is replaced.
+            const from = input.selectionStart, to = input.selectionEnd;
+            const write = (text) => input.setRangeText(text, from, to, 'end');
 
             // Hide error message when input starts (WiFi modal status)
             if (typeof clearStatus === 'function') clearStatus();
@@ -394,11 +463,11 @@
                 symbolMode = false;
                 renderKeyboard();
             } else if (key === '⌫') {
-                input.value = val.slice(0, -1);
+                input.setRangeText('', from < to ? from : Math.max(0, from - 1), to, 'end');
             } else if (key === 'Space') {
                 // Console password disallows spaces (host script strips whitespace).
                 if (kbEl && kbEl.id === 'keyboard-pw') return;
-                input.value = val + ' ';
+                write(' ');
             } else if (key === 'Enter') {
                 if (kbEl && kbEl.id === 'keyboard-pw') {
                     if (typeof changeConsolePassword === 'function') changeConsolePassword();
@@ -406,7 +475,7 @@
                     connectWifi();
                 }
             } else {
-                input.value = val + key;
+                write(key);
                 if (shiftActive && !shiftLocked && !symbolMode) {
                     shiftActive = false;
                     renderKeyboard();
@@ -428,6 +497,17 @@
             'display-myapp': '/myapp',
         };
 
+        // An empty frame is white: the dark panel stays until the page in the
+        // frame has come (1 s at most, a page may go on loading for long).
+        let _frameTimer = null;
+        function hideUntilLoaded(frame) {
+            const show = () => { frame.style.visibility = ''; };
+            frame.style.visibility = 'hidden';
+            frame.onload = () => { if (frame.contentWindow.location.href !== 'about:blank') show(); };
+            clearTimeout(_frameTimer);
+            _frameTimer = setTimeout(show, 1000);
+        }
+
         // MyApp liveness — parity with /app (app.html): the offline
         // placeholder polls itself back to life, but a RUNNING app that dies
         // leaves its last page frozen in the iframe. While the My App panel
@@ -441,23 +521,21 @@
         function startMyappWatch() {
             if (_myappES) return;
             _myappWas = null;
-            try {
-                _myappES = new EventSource('/states?stream=true&include=myapp');
-                _myappES.onmessage = (ev) => {
-                    let d;
-                    try { d = JSON.parse(ev.data); } catch { return; }
-                    if (!d || !d.myapp) return;
-                    const now = d.myapp.up ? 'up ' + d.myapp.id : 'down';
-                    if (_myappWas !== null && now !== _myappWas) {
-                        const f = document.getElementById('iframe-myapp');
-                        if (f && f.src && f.src !== 'about:blank') {
-                            try { f.contentWindow.location.reload(); }
-                            catch (e) { f.src = iframeSrcs['display-myapp']; }
-                        }
+            _myappES = openStream('/states?stream=true&include=myapp', (ev) => {
+                let d;
+                try { d = JSON.parse(ev.data); } catch { return; }
+                if (!d || !d.myapp) return;
+                const now = d.myapp.up ? 'up ' + d.myapp.id : 'down';
+                if (_myappWas !== null && now !== _myappWas) {
+                    const f = document.getElementById('iframe-myapp');
+                    if (f && f.src && f.src !== 'about:blank') {
+                        hideUntilLoaded(f);
+                        try { f.contentWindow.location.reload(); }
+                        catch (e) { f.src = iframeSrcs['display-myapp']; }
                     }
-                    _myappWas = now;
-                };
-            } catch {}
+                }
+                _myappWas = now;
+            });
         }
         function stopMyappWatch() {
             if (_myappES) { _myappES.close(); _myappES = null; }
@@ -499,6 +577,7 @@
                         if (f && f.src && f.src !== 'about:blank') f.src = 'about:blank';
                     });
                     const frame = document.getElementById('iframe-' + panel.replace('display-', ''));
+                    hideUntilLoaded(frame);
                     if (wasActive) {
                         // Re-click on already-active app → force refresh.
                         frame.src = 'about:blank';
@@ -538,20 +617,70 @@
             modalPasswordVisible = !modalPasswordVisible;
             const input = document.getElementById('wifi-password');
             input.type = modalPasswordVisible ? 'text' : 'password';
+            // To correct it now: nothing selected, the cursor at the end.
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+        }
+
+        // This screen never scrolls: a list that is longer than its place comes in
+        // pages, turned with two large arrows (only there when one is not enough).
+        function listPages(bar, perPage, draw) {
+            bar.innerHTML = '<button type="button" aria-label="Previous">‹</button><span></span><button type="button" aria-label="Next">›</button>';
+            const [prev, label, next] = bar.children;
+            let page = 0;
+            prev.onclick = () => { page--; draw(); };
+            next.onclick = () => { page++; draw(); };
+            return {
+                first() { page = 0; },
+                // the entries of the open page
+                of(all) {
+                    const pages = Math.max(1, Math.ceil(all.length / perPage));
+                    page = Math.max(0, Math.min(page, pages - 1));
+                    bar.hidden = pages === 1;
+                    label.textContent = (page + 1) + ' / ' + pages;
+                    prev.disabled = page === 0;
+                    next.disabled = page === pages - 1;
+                    return all.slice(page * perPage, (page + 1) * perPage);
+                },
+            };
+        }
+
+        // While a list is open nothing moves under the finger: an entry keeps its
+        // place, a new one comes at the end, one that is no longer there is marked.
+        function keepPlaces(shown, now, key, order) {
+            const left = new Map(now.map(n => [n[key], n]));
+            const kept = shown.map(o => {
+                const n = left.get(o[key]);
+                left.delete(o[key]);
+                return n || { ...o, gone: true };
+            });
+            return [...kept, ...[...left.values()].sort(order)];
         }
 
         // WiFi Popup
         let connectedSsid = '';
-        let _lastWifiNetworks = [];   // last good scan — fallback when a rescan flakes
+        let _wifiShown = [];        // networks on the list, in the order of the rows
+        let _wifiSaved = new Map(); // ssid → saved connection
+        let _wifiListRun = 0, _wifiListTimer = null, _wifiListSince = 0;
+        const _wifiPages = listPages(document.getElementById('wifi-pages'), 6, drawWifiList);
 
-        function openWifiPopup() {
+        function openWifiPopup(keepRows) {
+            if (!keepRows) {
+                _wifiShown = [];
+                _wifiPages.first();
+                document.getElementById('wifi-pages').hidden = true;
+                document.getElementById('wifi-popup-list').innerHTML = '<div class="wifi-popup-scanning">Scanning...</div>';
+            }
             document.getElementById('wifi-popup').classList.add('active');
-            scanWifiPopup();
+            _wifiListSince = performance.now();
+            updateWifiList(true);
             updateWifiPopupCloseAffordance();
         }
 
         function closeWifiPopup() {
             document.getElementById('wifi-popup').classList.remove('active');
+            clearTimeout(_wifiListTimer);
+            _wifiListRun++;
         }
 
         // Close affordance is always the standard ✕ — the old online-gated
@@ -564,172 +693,145 @@
             if (skip) skip.style.display = 'none';
         }
 
-        async function scanWifiPopup() {
-            const list = document.getElementById('wifi-popup-list');
-            list.innerHTML = '<div class="wifi-popup-scanning">Scanning...</div>';
-
-            try {
-                // Info fetch is cosmetic — never let it kill the list render.
-                try {
-                    const netRes = await fetch('/network/info');
-                    const netData = await netRes.json();
-                    connectedSsid = netData.wifi_ssid || '';
-                    document.getElementById('net-wifi-ssid').textContent = connectedSsid || 'Not connected';
-                    document.getElementById('net-wifi-ip').textContent = netData.wifi_ip || '-';
-                    document.getElementById('net-eth-ip').textContent = netData.eth_ip || '-';
-                } catch {}
-
-                // nmcli rescans flake intermittently (radio busy / recent
-                // rescan / just-deleted profile) → retry once on empty.
-                let networks = [];
-                try {
-                    const res = await fetch('/network/wifi/scan');
-                    if (res.ok) networks = await res.json();
-                } catch {}
-                if (!networks || networks.length === 0) {
-                    await new Promise(r => setTimeout(r, 1500));
-                    try {
-                        const res2 = await fetch('/network/wifi/scan');
-                        if (res2.ok) networks = await res2.json();
-                    } catch {}
-                }
-                // Still nothing → fall back to the last good list so the
-                // popup never dead-ends; the saved/connected badges below
-                // still refresh from their own (radio-free) fetches.
-                if (networks && networks.length) {
-                    _lastWifiNetworks = networks;
-                } else if (_lastWifiNetworks.length) {
-                    networks = _lastWifiNetworks;
-                }
-
-                // Saved connections (for forget button)
-                let saved = [];
-                try {
-                    const sres = await fetch('/network/wifi/saved');
-                    if (sres.ok) saved = await sres.json();
-                } catch {}
-                const savedMap = new Map();
-                saved.forEach(s => { savedMap.set(s.ssid, s); savedMap.set(s.name, s); });
-
-                if (networks.length === 0) {
-                    list.innerHTML = '<div class="wifi-popup-scanning">No networks found</div>';
-                    return;
-                }
-                // Sort: currently connected first, then by signal strength.
-                networks.sort((a, b) => {
-                    const aCur = a.ssid === connectedSsid ? 0 : 1;
-                    const bCur = b.ssid === connectedSsid ? 0 : 1;
-                    if (aCur !== bCur) return aCur - bCur;
-                    return b.signal - a.signal;
-                });
-                // Network and connection names come from the air: they go in as
-                // text and as listener arguments, never into markup or handler code.
-                list.textContent = '';
-                networks.slice(0, 100).forEach(n => {
-                    const isConnected = n.ssid === connectedSsid;
-                    const savedConn = savedMap.get(n.ssid);
-                    const bars = n.signal > -50 ? 4 : n.signal > -60 ? 3 : n.signal > -70 ? 2 : 1;
-                    const signalBars = [1,2,3,4].map(i =>
-                        '<span style="height:' + (i*4) + 'px" class="' + (i <= bars ? '' : 'dim') + '"></span>'
-                    ).join('');
-                    const secIcon = n.security === 'open' ? '' :
-                        n.security === 'enterprise' ? '<span class="security-icon" title="Enterprise">🏢</span>' :
-                        '<span class="security-icon" title="Password required">🔒</span>';
-                    const freqBadge = n.frequency > 5000 ? '<span style="color:#888;font-size:0.8rem;margin-right:8px;">5G</span>' : '';
-                    const forgetBtn = savedConn
-                        ? '<button class="wifi-popup-forget" title="Forget saved network" aria-label="Forget"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg></button>'
-                        : '';
-                    const item = document.createElement('div');
-                    item.className = 'wifi-popup-item' + (isConnected ? ' connected' : '') + (savedConn ? ' saved' : '');
-                    item.innerHTML = (isConnected ? '<span class="connected-icon">✔</span>' : '')
-                        + '<span class="ssid"></span>'
-                        + secIcon + freqBadge
-                        + '<div class="signal-bars">' + signalBars + '</div>'
-                        + forgetBtn;
-                    item.querySelector('.ssid').textContent = n.ssid;
-                    // Connected items: no click handler (already connected, nothing to do).
-                    // Saved items: activate via stored credentials (no password prompt).
-                    // Other items: open password modal as before.
-                    if (isConnected) {
-                        // nothing
-                    } else if (savedConn) {
-                        item.addEventListener('click', () => { closeWifiPopup(); activateSavedWifi(savedConn.name, n.ssid); });
-                    } else {
-                        item.addEventListener('click', () => { closeWifiPopup(); selectWifi(n.ssid, n.security); });
-                    }
-                    if (savedConn) {
-                        item.querySelector('.wifi-popup-forget').addEventListener('click', (event) => {
-                            event.stopPropagation(); forgetWifi(savedConn.name, n.ssid);
-                        });
-                    }
-                    list.appendChild(item);
-                });
-            } catch (e) {
-                list.innerHTML = '<div class="wifi-popup-scanning" style="color:#ff6666;cursor:pointer" onclick="scanWifiPopup()">Scan failed — tap to retry</div>';
-            }
+        // While the list is open it is read again every few seconds (the robot scans
+        // meanwhile) and brought up to date in place: a row never moves under the
+        // finger, a network found later is added at the end. Opening it starts a new
+        // scan (one takes up to 4 s); while it stays open there is one every 15 s,
+        // after three minutes one every 2 minutes (as often as NetworkManager searches
+        // by itself while no Wi-Fi is joined).
+        async function updateWifiList(opened) {
+            clearTimeout(_wifiListTimer);
+            if (!document.getElementById('wifi-popup').classList.contains('active')) return;   // closed meanwhile
+            const run = ++_wifiListRun;
+            const get = (url) => fetch(url).then(r => r.ok ? r.json() : null).catch(() => null);
+            const [info, saved, networks] = await Promise.all([
+                get('/network/info'), get('/network/wifi/saved'), get('/network/wifi/scan?wait=false'
+                    + (opened ? '&every=4' : performance.now() - _wifiListSince > 180000 ? '&every=120' : ''))]);
+            if (run !== _wifiListRun) return;   // closed, or asked again meanwhile
+            if (info) applyNetworkInfo(info);
+            if (saved) _wifiSaved = new Map(saved.map(c => [c.ssid, c]));
+            // New ones: the connected one, saved ones, then by signal strength.
+            if (networks) _wifiShown = keepPlaces(_wifiShown, networks, 'ssid', (a, b) =>
+                (b.ssid === connectedSsid) - (a.ssid === connectedSsid)
+                || _wifiSaved.has(b.ssid) - _wifiSaved.has(a.ssid) || b.signal - a.signal);
+            _wifiListTimer = setTimeout(updateWifiList, drawWifiList() ? 1500 : 4000);
         }
 
-        async function scanWifi() { await scanWifiPopup(); }
+        // Rows, then one line that says whether more can come (a scan takes some
+        // seconds; a robot that is connected knows only its own network at first).
+        function drawWifiList() {
+            const list = document.getElementById('wifi-popup-list'), last = list.lastElementChild;
+            const rows = _wifiPages.of(_wifiShown).map(wifiRow);
+            rows.forEach((row, i) => {
+                const old = list.children[i];
+                if (old === last) list.insertBefore(row, last);
+                else if (old.outerHTML !== row.outerHTML) old.replaceWith(row);
+            });
+            while (list.children[rows.length] !== last) list.children[rows.length].remove();
+            const scanning = performance.now() - _wifiListSince < 8000;
+            last.textContent = scanning ? 'Scanning...' : rows.length ? '' : 'No networks found';
+            return scanning;
+        }
+
+        // Network and connection names come from the air: they go in as
+        // text and as listener arguments, never into markup or handler code.
+        function wifiRow(n) {
+            const isConnected = n.ssid === connectedSsid;
+            const savedConn = _wifiSaved.get(n.ssid);
+            const bars = n.signal > -50 ? 4 : n.signal > -60 ? 3 : n.signal > -70 ? 2 : 1;
+            const signalBars = [1,2,3,4].map(i =>
+                '<span style="height:' + (i*4) + 'px" class="' + (i <= bars ? '' : 'dim') + '"></span>'
+            ).join('');
+            const secIcon = n.security === 'open' ? '' :
+                n.security === 'enterprise' ? '<span class="security-icon" title="Enterprise">🏢</span>' :
+                '<span class="security-icon" title="Password required">🔒</span>';
+            const freqBadge = n.frequency > 5000 ? '<span style="color:#888;font-size:0.8rem;margin-right:8px;">5G</span>' : '';
+            const forgetBtn = savedConn
+                ? '<button class="wifi-popup-forget" title="Forget saved network" aria-label="Forget"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2"/></svg></button>'
+                : '';
+            const item = document.createElement('div');
+            item.className = 'wifi-popup-item' + (isConnected ? ' connected' : '') + (savedConn ? ' saved' : '') + (n.gone ? ' gone' : '');
+            item.innerHTML = (isConnected ? '<span class="connected-icon">✔</span>' : '')
+                + '<span class="ssid"></span>'
+                + secIcon + freqBadge
+                + '<div class="signal-bars">' + signalBars + '</div>'
+                + forgetBtn;
+            item.querySelector('.ssid').textContent = n.ssid;
+            // Connected items: no click handler (already connected, nothing to do).
+            // Saved items: activate via stored credentials (no password prompt).
+            // Other items: open password modal as before.
+            if (isConnected) {
+                // nothing
+            } else if (savedConn) {
+                item.addEventListener('click', () => activateSavedWifi(savedConn.name, n.ssid, n.security));
+            } else {
+                item.addEventListener('click', () => selectWifi(n.ssid, n.security));
+            }
+            if (savedConn) {
+                item.querySelector('.wifi-popup-forget').addEventListener('click', (event) => {
+                    event.stopPropagation(); forgetWifi(savedConn.name, n.ssid);
+                });
+            }
+            return item;
+        }
+
+        // Asks the robot to join a network and waits for the outcome: '' when it is
+        // connected, else what went wrong.
+        //
+        // Note: switching wlan0 from one AP to another can drop the in-flight
+        // HTTP fetch (Chromium's NetworkChangeNotifier kills the request) while
+        // the backend goes on. Then the robot is asked how it ended.
+        async function joinWifi(url, body, ssid) {
+            showConnectSpinner('Connecting to ' + ssid + '…');
+            let status = 0, detail = '';
+            try {
+                const res = await fetch(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body),
+                });
+                status = res.status;
+                if (!res.ok) detail = (await res.json().catch(() => ({}))).detail || 'Connection failed';
+            } catch (e) {
+                detail = 'Connection failed';
+                for (let i = 0; i < 12; i++) {
+                    await new Promise(r => setTimeout(r, 750));
+                    try {
+                        const last = await fetch('/network/wifi/last').then(r => r.json());
+                        if ((last.ssid || last.name) === (body.ssid || body.name)) ({ status, detail } = last);
+                        break;
+                    } catch {}
+                }
+            }
+            if (!detail) {
+                // The cover goes when the page behind it shows the new state (the
+                // change of network can cost these requests, too: ask again).
+                const shown = async () => {
+                    for (let i = 0; i < 15; i++) {
+                        if ((await Promise.all([loadNetworkInfo(), loadInternetStatus()])).every(Boolean)) return;
+                        await new Promise(r => setTimeout(r, 300));
+                    }
+                };
+                await Promise.race([shown(), new Promise(r => setTimeout(r, 5000))]);
+                closeWifiPopup();
+                document.getElementById('wifi-modal').classList.remove('active');
+            }
+            hideConnectSpinner();
+            if (!detail) showToast('Connected to ' + ssid, 'success');
+            return detail && { status, detail };
+        }
 
         // Activate a saved network via stored credentials. If NM rejects
         // (e.g. AP changed password), fall back to the password modal so the
-        // user can retype.
-        //
-        // Note: switching wlan0 from one AP to another can drop the in-flight
-        // HTTP fetch (Chromium's NetworkChangeNotifier kills the request) even
-        // though the backend completes successfully. We fall back to polling
-        // /network/info to confirm — same pattern as connectWifi().
-        async function activateSavedWifi(name, ssid) {
+        // user can retype. The list stays open under the question and the wait.
+        async function activateSavedWifi(name, ssid, security) {
             if (!(await confirmModal('Switch Wi-Fi to "' + ssid + '"?', { okText: 'Connect' }))) return;
-            showConnectSpinner('Connecting to ' + ssid + '…');
-            try {
-                const res = await fetch('/network/wifi/activate', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ name }),
-                });
-                if (res.ok) {
-                    hideConnectSpinner();
-                    showToast('Connected to ' + ssid, 'success');
-                    loadNetworkInfo();
-                    return;
-                }
-                if (res.status === 401) {
-                    hideConnectSpinner();
-                    // Stored secret invalid — open password modal as fallback.
-                    let security = 'wpa';
-                    try {
-                        const sc = await fetch('/network/wifi/scan');
-                        if (sc.ok) {
-                            const list = await sc.json();
-                            const hit = list.find(n => n.ssid === ssid);
-                            if (hit) security = hit.security;
-                        }
-                    } catch {}
-                    selectWifi(ssid, security);
-                    return;
-                }
-                hideConnectSpinner();
-                const d = await res.json().catch(() => ({}));
-                showToast('Connect failed: ' + (d.detail || res.status), 'error');
-            } catch (e) {
-                // Verify the switch actually happened despite the fetch error.
-                showConnectSpinner('Connecting to ' + ssid + '…', 'Verifying network change…');
-                let verified = false;
-                for (let i = 0; i < 6; i++) {
-                    await new Promise(r => setTimeout(r, 1500));
-                    try {
-                        const info = await fetch('/network/info', { cache: 'no-store' }).then(r => r.json());
-                        if (info && info.wifi_ssid === ssid) { verified = true; break; }
-                    } catch {}
-                }
-                hideConnectSpinner();
-                if (verified) {
-                    showToast('Connected to ' + ssid, 'success');
-                    loadNetworkInfo();
-                } else {
-                    showToast('Network error: ' + e.message, 'error');
-                }
+            const failed = await joinWifi('/network/wifi/activate', { name }, ssid);
+            if (failed && failed.status === 401) {
+                selectWifi(ssid, security);
+                setStatus('Wrong password. Please try again.', 'error');
+            } else if (failed) {
+                showToast(failed.detail, 'error');
             }
         }
 
@@ -746,10 +848,7 @@
             } catch (e) {
                 showToast('Network error: ' + e.message, 'error');
             }
-            // Refresh in place — the old close→reopen flashed the whole
-            // popup, and the immediate post-delete rescan flakes ("Scan
-            // failed"); scanWifiPopup now falls back to the cached list.
-            scanWifiPopup();
+            updateWifiList();
         }
 
         function getSignalBars(signal) {
@@ -766,12 +865,10 @@
         }
         
         function selectWifi(ssid, security) {
+            if (security === 'open') { connectWifiDirect(ssid); return; }
+            closeWifiPopup();
             selectedSsid = ssid;
             selectedSecurity = security;
-            // Track that we landed on the password modal from the popup so
-            // Cancel returns the user to the network list, not all the way
-            // back to the network settings screen.
-            _wifiModalFromPopup = true;
             document.getElementById('modal-ssid').textContent = ssid;
             document.getElementById('wifi-password').value = '';
             document.getElementById('wifi-password').type = 'password';
@@ -780,10 +877,6 @@
             shiftActive = false;
             shiftLocked = false;
             symbolMode = false;
-            isConnecting = false;
-            document.getElementById('btn-show-modal-pw').className = 'btn-show-pw';
-            document.getElementById('btn-connect').disabled = false;
-            document.getElementById('btn-cancel').disabled = false;
             clearStatus();
             
             // Show/hide identity field for enterprise
@@ -794,17 +887,13 @@
                 identityWrapper.classList.add('hidden');
             }
             
-            if (security === 'open') {
-                connectWifiDirect(ssid, null);
+            document.getElementById('wifi-modal').classList.add('active');
+            renderKeyboard();
+            // Focus appropriate field
+            if (security === 'enterprise') {
+                document.getElementById('wifi-identity').focus();
             } else {
-                document.getElementById('wifi-modal').classList.add('active');
-                renderKeyboard();
-                // Focus appropriate field
-                if (security === 'enterprise') {
-                    document.getElementById('wifi-identity').focus();
-                } else {
-                    document.getElementById('wifi-password').focus();
-                }
+                document.getElementById('wifi-password').focus();
             }
         }
         
@@ -812,164 +901,64 @@
             if (isConnecting) return; // Don't close while connecting
             document.getElementById('wifi-modal').classList.remove('active');
             clearStatus();
-            // If we came from the network list popup, reopen it so the user
-            // can pick a different SSID without re-clicking "Change".
-            if (_wifiModalFromPopup) {
-                _wifiModalFromPopup = false;
-                openWifiPopup();
-            }
+            // Back to the network list as it was, to pick a different one.
+            openWifiPopup(true);
         }
         
         async function connectWifi() {
+            if (isConnecting) return;
             const password = document.getElementById('wifi-password').value;
             const identity = document.getElementById('wifi-identity').value;
-            
-            if (!password && selectedSecurity !== 'open') {
-                setStatus('Please enter the password', 'error');
-                return;
-            }
-            if (selectedSecurity === 'enterprise' && !identity) {
-                setStatus('Please enter username (ID)', 'error');
-                return;
-            }
+            const missing = (field, text) => { setStatus(text, 'error'); document.getElementById(field).focus(); };
+
+            if (selectedSecurity === 'enterprise' && !identity) return missing('wifi-identity', 'Please enter username (ID)');
+            if (!password) return missing('wifi-password', 'Please enter the password');
+            if (selectedSecurity === 'wpa' && password.length < 8) return missing('wifi-password', 'Password must be 8–63 characters.');
             
             isConnecting = true;
-            document.getElementById('btn-connect').disabled = true;
-            document.getElementById('btn-cancel').disabled = true;
-            setStatus('Connecting to ' + selectedSsid + '...', 'connecting');
-            showConnectSpinner('Connecting to ' + selectedSsid + '…');
-            
-            try {
-                const body = {ssid: selectedSsid, password: password || null};
-                if (selectedSecurity === 'enterprise' && identity) {
-                    body.identity = identity;
-                }
-                const res = await fetch('/network/wifi/connect', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify(body)
-                });
-                const data = await res.json();
-                
-                isConnecting = false;
-                document.getElementById('btn-connect').disabled = false;
-                document.getElementById('btn-cancel').disabled = false;
-                
-                if (res.ok) {
-                    hideConnectSpinner();
-                    _wifiModalFromPopup = false;
-                    closeModal();
-                    showToast('Connected to ' + selectedSsid, 'success');
-                    loadNetworkInfo();
-                } else {
-                    hideConnectSpinner();
-                    // Parse error message
-                    const errMsg = data.detail || 'Unknown error';
-                    if (errMsg.includes('password') || errMsg.includes('auth') || errMsg.includes('Secrets')) {
-                        setStatus('Wrong password. Please try again.', 'error');
-                    } else if (errMsg.includes('timeout') || errMsg.includes('Timeout')) {
-                        setStatus('Connection timeout. Try again.', 'error');
-                    } else if (errMsg.includes('NetworkManager')) {
-                        setStatus('WiFi service not available', 'error');
-                    } else {
-                        setStatus('' + errMsg, 'error');
-                    }
-                    document.getElementById('wifi-password').value = '';
-                    document.getElementById('wifi-password').focus();
-                }
-            } catch (e) {
-                // Browser fetches are killed by Chromium's NetworkChangeNotifier
-                // when wlan0 transitions during nmcli connection up — we get
-                // "Failed to fetch" / ERR_NETWORK_CHANGED even though the
-                // backend completes the connection successfully.  Verify by
-                // re-querying /network/info: if we're now associated with the
-                // SSID we asked for, treat it as success instead of erroring.
-                setStatus('Verifying connection...', 'connecting');
-                showConnectSpinner('Connecting to ' + selectedSsid + '…', 'Verifying network change…');
-                let verified = false;
-                for (let i = 0; i < 6; i++) {
-                    await new Promise(r => setTimeout(r, 1500));
-                    try {
-                        const info = await fetch('/network/info', { cache: 'no-store' }).then(r => r.json());
-                        if (info && info.wifi_ssid === selectedSsid) { verified = true; break; }
-                    } catch {}
-                }
-                isConnecting = false;
-                document.getElementById('btn-connect').disabled = false;
-                document.getElementById('btn-cancel').disabled = false;
-                hideConnectSpinner();
-                if (verified) {
-                    _wifiModalFromPopup = false;
-                    closeModal();
-                    showToast('Connected to ' + selectedSsid, 'success');
-                    loadNetworkInfo();
-                } else {
-                    setStatus('Network error: ' + e.message, 'error');
-                }
+            clearStatus();
+            const body = { ssid: selectedSsid, password };
+            if (selectedSecurity === 'enterprise') body.identity = identity;
+            const failed = await joinWifi('/network/wifi/connect', body, selectedSsid);
+            isConnecting = false;
+            if (failed) {
+                setStatus(failed.status === 401 ? failed.detail + '. Please try again.' : failed.detail, 'error');
+                // What was typed stays: the eye shows it, ⌫ corrects it.
+                document.getElementById('wifi-password').focus();
             }
         }
         
-        async function connectWifiDirect(ssid, password) {
-            showConnectSpinner('Connecting to ' + ssid + '…');
-            
-            try {
-                const res = await fetch('/network/wifi/connect', {
-                    method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ssid: ssid, password: password})
-                });
-                const data = await res.json();
-                hideConnectSpinner();
-                
-                if (res.ok) {
-                    showToast('Connected to ' + ssid, 'success');
-                    loadNetworkInfo();
-                } else {
-                    showToast('Connection failed', 'error');
-                }
-            } catch (e) {
-                // Same NetworkChangeNotifier issue as connectWifi() — the
-                // fetch may die mid-flight while the backend completes.
-                showConnectSpinner('Connecting to ' + ssid + '…', 'Verifying network change…');
-                let verified = false;
-                for (let i = 0; i < 6; i++) {
-                    await new Promise(r => setTimeout(r, 1500));
-                    try {
-                        const info = await fetch('/network/info', { cache: 'no-store' }).then(r => r.json());
-                        if (info && info.wifi_ssid === ssid) { verified = true; break; }
-                    } catch {}
-                }
-                hideConnectSpinner();
-                if (verified) {
-                    showToast('Connected to ' + ssid, 'success');
-                    loadNetworkInfo();
-                } else {
-                    showToast('Network error', 'error');
-                }
-            }
+        // Open network: nothing to type.
+        async function connectWifiDirect(ssid) {
+            const failed = await joinWifi('/network/wifi/connect', { ssid }, ssid);
+            if (failed) showToast(failed.detail, 'error');
         }
         
         async function loadNetworkInfo() {
             try {
                 const res = await fetch('/network/info');
-                const data = await res.json();
-                connectedSsid = data.wifi_ssid || '';
-                document.getElementById('net-wifi-ssid').textContent = connectedSsid || 'Not connected';
-                document.getElementById('net-wifi-ip').textContent = data.wifi_ip || '-';
-                document.getElementById('net-eth-ip').textContent = data.eth_ip || '-';
-
-                // Pane visibility: WiFi is "connected" as soon as we are associated
-                // (have an SSID), regardless of internet reachability or DHCP state.
-                // Internet reachability is shown separately in the Internet row.
-                const wifiOn = !!connectedSsid;
-                document.getElementById('wifi-pane-connected').style.display = wifiOn ? '' : 'none';
-                document.getElementById('wifi-pane-disconnected').style.display = wifiOn ? 'none' : '';
-                const ethOn = !!data.eth_ip;
-                document.getElementById('eth-pane-connected').style.display = ethOn ? '' : 'none';
-                document.getElementById('eth-pane-disconnected').style.display = ethOn ? 'none' : '';
+                applyNetworkInfo(await res.json());
+                return true;
             } catch (e) {
                 console.error('Failed to load network info:', e);
             }
+        }
+
+        function applyNetworkInfo(data) {
+            connectedSsid = data.wifi_ssid || '';
+            document.getElementById('net-wifi-ssid').textContent = connectedSsid || 'Not connected';
+            document.getElementById('net-wifi-ip').textContent = data.wifi_ip || '-';
+            document.getElementById('net-eth-ip').textContent = data.eth_ip || '-';
+
+            // Pane visibility: WiFi is "connected" as soon as we are associated
+            // (have an SSID), regardless of internet reachability or DHCP state.
+            // Internet reachability is shown separately in the Internet row.
+            const wifiOn = !!connectedSsid;
+            document.getElementById('wifi-pane-connected').style.display = wifiOn ? '' : 'none';
+            document.getElementById('wifi-pane-disconnected').style.display = wifiOn ? 'none' : '';
+            const ethOn = !!data.eth_ip;
+            document.getElementById('eth-pane-connected').style.display = ethOn ? '' : 'none';
+            document.getElementById('eth-pane-disconnected').style.display = ethOn ? 'none' : '';
         }
         
         async function refreshNetwork() {
@@ -980,6 +969,7 @@
                 loadApInfo(),
                 loadNetworkInfo(),
                 loadInternetStatus(),
+                btPairedAnew(),
             ]);
             
             btn.classList.remove('spinning');
@@ -990,24 +980,8 @@
         // server poll, e.g. LAN cable plug/unplug).
         function applyNetworkSnapshot(snap) {
             if (!snap || typeof snap !== 'object') return;
-            // info → reuse existing DOM updaters where possible
-            if (snap.info) {
-                const data = snap.info;
-                connectedSsid = data.wifi_ssid || '';
-                document.getElementById('net-wifi-ssid').textContent = connectedSsid || 'Not connected';
-                document.getElementById('net-wifi-ip').textContent = data.wifi_ip || '-';
-                document.getElementById('net-eth-ip').textContent = data.eth_ip || '-';
-                // SSID alone => associated; IP/internet shown separately.
-                const wifiOn = !!connectedSsid;
-                document.getElementById('wifi-pane-connected').style.display = wifiOn ? '' : 'none';
-                document.getElementById('wifi-pane-disconnected').style.display = wifiOn ? 'none' : '';
-                const ethOn = !!data.eth_ip;
-                document.getElementById('eth-pane-connected').style.display = ethOn ? '' : 'none';
-                document.getElementById('eth-pane-disconnected').style.display = ethOn ? 'none' : '';
-            }
-            if (snap.internet) {
-                applyInternetStatus(snap.internet);
-            }
+            if (snap.info && !snap.info.error) applyNetworkInfo(snap.info);
+            if (snap.internet && !snap.internet.error) applyInternetStatus(snap.internet);
             if (snap.ap) {
                 const data = snap.ap;
                 document.getElementById('ap-ssid').textContent = data.ssid || '-';
@@ -1018,17 +992,9 @@
             if ('bt_status' in snap) btApplyStatus(snap.bt_status);
             if ('bt_devices' in snap) btApplyPaired(snap.bt_devices || []);
         }
-        let _netES = null;
-        function ensureNetworkStream() {
-            if (_netES) return;
-            try {
-                _netES = new EventSource('/network/stream');
-                _netES.onmessage = (e) => {
-                    try { applyNetworkSnapshot(JSON.parse(e.data)); } catch {}
-                };
-            } catch {}
-        }
-        ensureNetworkStream();
+        openStream('/network/stream', (e) => {
+            try { applyNetworkSnapshot(JSON.parse(e.data)); } catch {}
+        });
         
         async function loadPassword() {
             try {
@@ -1109,21 +1075,16 @@
 
         // Real-time sync via SSE: when any client changes calibration,
         // every other tab receives the update within ~100ms.
-        let calEvtSrc = null;
         function startCalibrationStream() {
-            if (calEvtSrc) return;
-            try {
-                calEvtSrc = new EventSource('/kiosk/calibration?stream=true');
-                calEvtSrc.onmessage = (e) => {
-                    try {
-                        const d = JSON.parse(e.data);
-                        if (d && d.success) {
-                            calibrationData = d;
-                            updateCalibrationUI();
-                        }
-                    } catch {}
-                };
-            } catch {}
+            openStream('/kiosk/calibration?stream=true', (e) => {
+                try {
+                    const d = JSON.parse(e.data);
+                    if (d && d.success) {
+                        calibrationData = d;
+                        updateCalibrationUI();
+                    }
+                } catch {}
+            });
         }
         
         function updateCalibrationUI() {
@@ -1477,6 +1438,9 @@
         let btPairedList = [];
         let btManageOpen = false;
         let _btScanInterval = null;
+        let _btFound = [];          // devices in the Add Device window, in the order of the rows
+        const _btPairedPages = listPages(document.getElementById('bt-paired-pages'), 5, btRenderPaired);
+        const _btFoundPages = listPages(document.getElementById('bt-found-pages'), 6, btRenderManage);
 
         function btIcon(d) {
             const i = (d.icon || '').toLowerCase();
@@ -1513,7 +1477,7 @@
         // Row used in the Add Device modal: scan results only.
         function btDeviceRow(d) {
             const name = btEsc(d.name || d.mac);
-            return `<div class="bt-item">
+            return `<div class="bt-item${d.gone ? ' gone' : ''}">
                 <span class="bt-icon">${btIcon(d)}</span>
                 <span class="bt-name">${name}</span>
                 <span class="bt-actions">
@@ -1527,20 +1491,33 @@
             void s;
         }
 
-        // Main BT tab: show all paired devices (connected first).
+        // Main BT tab: show all paired devices (connected first when the tab is opened).
         function btApplyPaired(list) {
-            btPairedList = (list || []).filter(d => d.paired);
-            const c = document.getElementById('bt-paired-main');
-            if (c) {
-                if (!btPairedList.length) {
-                    c.innerHTML = '<div class="bt-empty">No paired devices</div>';
-                } else {
-                    const sorted = btPairedList.slice().sort((a, b) => (b.connected ? 1 : 0) - (a.connected ? 1 : 0));
-                    c.innerHTML = sorted.map(d => btMainRow(d)).join('');
-                    btBindActions(c);
-                }
-            }
+            btPairedList = keepPlaces(btPairedList, (list || []).filter(d => d.paired), 'mac',
+                (a, b) => b.connected - a.connected).filter(d => !d.gone);
+            btRenderPaired();
             if (btManageOpen) btRenderManage();
+        }
+
+        function btRenderPaired() {
+            btSetRows('bt-paired-main', _btPairedPages.of(btPairedList).map(btMainRow).join('')
+                || '<div class="bt-empty">No paired devices</div>');
+        }
+
+        // Opened or asked for anew: sorted again, from the first page.
+        function btPairedAnew() {
+            btPairedList = [];
+            _btPairedPages.first();
+            return btRefresh();
+        }
+
+        // Rows that are the same stay as they are: one may be under a finger.
+        function btSetRows(id, html) {
+            const c = document.getElementById(id);
+            if (c._rows === html) return;
+            c._rows = html;
+            c.innerHTML = html;
+            btBindActions(c);
         }
 
         function btRenderManage() {
@@ -1548,19 +1525,17 @@
             // replaces the disabled in-progress button with a fresh enabled
             // one, inviting a double Pair mid-pairing.
             if (btBusy) return;
-            const sc = document.getElementById('bt-scan-list');
-            if (sc) {
-                const macs = new Set(btPairedList.map(d => d.mac));
-                const list = btLastScan.filter(d => !macs.has(d.mac));
-                if (!list.length) {
-                    sc.innerHTML = btScanning
-                        ? '<div class="bt-empty">Scanning…</div>'
-                        : '<div class="bt-empty">No new devices</div>';
-                } else {
-                    sc.innerHTML = list.map(d => btDeviceRow(d)).join('');
-                    btBindActions(sc);
-                }
-            }
+            const macs = new Set(btPairedList.map(d => d.mac));
+            _btFound = keepPlaces(_btFound, btLastScan, 'mac', (a, b) => (b.rssi ?? -200) - (a.rssi ?? -200)).filter(d => !macs.has(d.mac));
+            btSetRows('bt-scan-list', _btFoundPages.of(_btFound).map(btDeviceRow).join('')
+                || '<div class="bt-empty">' + (btScanning ? 'Scanning…' : 'No new devices') + '</div>');
+        }
+
+        function btFoundAnew() {
+            _btFound = [];
+            _btFoundPages.first();
+            btRenderManage();
+            btScan();
         }
 
         function btBindActions(container) {
@@ -1580,7 +1555,7 @@
                                  disconnect: 'Disconnecting…' })[act] || '…';
             // One radio, one action — freeze every BT button (scan list AND
             // paired list) so a second pair/remove can't start mid-action.
-            document.querySelectorAll('.bt-act').forEach(b => { b.disabled = true; });
+            document.querySelectorAll('.bt-act, #bt-found-pages button').forEach(b => { b.disabled = true; });
             try {
                 const res = await fetch('/network/bluetooth/' + act, {
                     method: 'POST',
@@ -1591,7 +1566,7 @@
                     const d = await res.json().catch(() => ({}));
                     showToast(act + ' failed: ' + (d.detail || res.status), 'error');
                 } else {
-                    showToast(act === 'pair' ? 'Paired & connected' : act + ' ok', 'success');
+                    showToast({ pair: 'Paired & connected', disconnect: 'Disconnected', remove: 'Device forgotten' }[act], 'success');
                     // Pairing done — close the scan modal instead of leaving
                     // the user staring at a stale device list.
                     if (act === 'pair') btCloseManage();
@@ -1642,8 +1617,7 @@
             btManageOpen = true;
             const ov = document.getElementById('bt-manage-popup');
             if (ov) ov.classList.add('active');
-            btRenderManage();
-            btScan();
+            btFoundAnew();
             if (_btScanInterval) clearInterval(_btScanInterval);
             _btScanInterval = setInterval(() => { if (btManageOpen && !btScanning && !btBusy) btScan(); }, 12000);
         }
@@ -1655,7 +1629,7 @@
             if (_btScanInterval) { clearInterval(_btScanInterval); _btScanInterval = null; }
         }
 
-        window.btScan = btScan;
+        window.btFoundAnew = btFoundAnew;
         window.btRefresh = btRefresh;
         window.btOpenManage = btOpenManage;
         window.btCloseManage = btCloseManage;

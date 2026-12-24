@@ -67,6 +67,7 @@ const CTRL = {
 
     const onMove = (e) => {
       if (!this._joyDragging[group]) return;
+      if (!e.buttons) return onEnd();   // let go outside the page
       e.preventDefault();
       const pos = getPos(e);
       this.joy[group] = pos;
@@ -85,6 +86,7 @@ const CTRL = {
     canvas.addEventListener('pointerup', onEnd);
     canvas.addEventListener('pointercancel', onEnd);
     canvas.addEventListener('pointerleave', onEnd);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) onEnd(); });
 
     // Initial draw
     requestAnimationFrame(() => this._drawJoystick(group));

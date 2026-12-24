@@ -3,6 +3,7 @@
 Kiosk router - Web UI for PhysiCar control.
 """
 
+import os
 import re
 import json
 import asyncio as _asyncio
@@ -88,12 +89,71 @@ async def kiosk():
     Kiosk settings page - WiFi, Network info, Password display.
     Optimized for 4.3" touchscreen (800x480).
     
-    Authentication is handled by AuthMiddleware:
-    - Browser: redirects to /login if not authenticated
-    - API: returns 401
-    - Local (port 8000): no auth required
+    nginx asks for the login; the robot's own screen and devices on its Wi-Fi need none.
     """
-    return _load_html("kiosk.html")
+    return _load_html("kiosk.html").replace(
+        "<body>", f"<body data-view='{json.dumps(_read_view())}'>", 1)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# What the rear screen showed last
+# ─────────────────────────────────────────────────────────────────────────────
+# The browser on the rear screen starts with an empty profile at every power-on,
+# so the robot keeps the last pressed menu and the choices in the Console for
+# it. Same names and values as in the page's localStorage.
+
+_VIEW_FILE = Path("/opt/physicar/userdata/kiosk.json")
+_VIEW_VALUES = {
+    "kiosk-panel": ("network", "settings", "studio", "display-vnc", "display-myapp"),
+    "cam-res": ("480", "320", "160"),
+    "lidar-step": ("0.5", "1", "3", "5", "10"),
+    "lidar-range": ("2", "4", "8", "16"),
+}
+
+
+def _checked_view(view) -> dict[str, str]:
+    if not isinstance(view, dict):
+        return {}
+    return {k: view[k] for k, values in _VIEW_VALUES.items() if view.get(k) in values}
+
+
+def _read_view() -> dict[str, str]:
+    try:
+        return _checked_view(json.loads(_VIEW_FILE.read_text()))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_view(view: dict[str, str]) -> None:
+    # The robot is switched off by cutting its power: the new file is complete
+    # on the card before it takes the place of the old one.
+    if view == _read_view():
+        return
+    tmp = _VIEW_FILE.with_suffix(".tmp")
+    with open(tmp, "w") as f:
+        f.write(json.dumps(view))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, _VIEW_FILE)
+    folder = os.open(_VIEW_FILE.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
+
+
+_view_lock = _asyncio.Lock()   # one after the other, the last press is the one that stays
+
+
+@router.post("/kiosk/view")
+async def save_view(view: dict[str, str]):
+    """Keep what the rear screen shows (last pressed menu, choices in the Console)."""
+    try:
+        async with _view_lock:
+            await _asyncio.to_thread(_write_view, _checked_view(view))
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"success": True}
 
 
 # ─────────────────────────────────────────────────────────────────────────────

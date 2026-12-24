@@ -29,6 +29,7 @@ code can obtain a wake handle bound to that session (see pcwake.py) to start
 an automatic chat turn later — long jobs, watchers, timers.
 """
 import concurrent.futures
+import importlib.machinery
 import importlib.util
 import inspect
 import json
@@ -47,6 +48,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # the student's custom tools: ~/physicar_ws/agent/tools.py (the PhysiCar panel installs
 # the template there; every top-level function becomes a custom_* tool)
 CUSTOM_PATH = os.environ.get("PHYSICAR_CUSTOM_TOOLS", os.path.expanduser("~/physicar_ws/agent/tools.py"))
+WORKSPACE = os.path.dirname(os.path.dirname(os.path.abspath(CUSTOM_PATH)))   # ~/physicar_ws
 PORT = int(os.environ.get("PHYSICAR_TOOLS_PORT", "9004"))
 CALL_TIMEOUT = 660          # > robot_speed's 600s server-side cap
 MAX_WORKERS = 16
@@ -64,9 +66,13 @@ SECTIONS = {
     "custom": {"path": CUSTOM_PATH, "enabled": lambda: True},
 }
 
-# section -> {"module": module|None, "error": str|None, "mtime": float|None}
+# section -> {"module": module|None, "error": str|None, "stamp": tuple|None}
 # LAST-GOOD: "module" only ever moves forward to a successfully imported one.
-_state = {name: {"module": None, "error": None, "mtime": None} for name in SECTIONS}
+_state = {name: {"module": None, "error": None, "stamp": None} for name in SECTIONS}
+# The student's own files that tools.py imports: path -> (module name, stamp when it was read)
+_helpers = {}
+# Of those, the modules a failed load put back: older than their files, so the next load reads them again.
+_put_back = set()
 _state_lock = threading.Lock()
 _pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS)
 _busy = set()               # api names currently executing (for /health)
@@ -77,38 +83,103 @@ def _brief(tb):
     return lines[-1] if lines else "load failed"
 
 
+def _stamp(path):
+    """Changes with every save (None = the file is not there)."""
+    try:
+        s = os.stat(path)
+        return s.st_mtime_ns, s.st_size, s.st_ino
+    except OSError:
+        return None
+
+
+def _is_helper(path):
+    """The student's own file or folder: under ~/physicar_ws, not tools.py itself.
+    A library in a virtual environment there is a library (/reload), not a helper."""
+    path = os.path.abspath(path) + os.sep
+    return (path.startswith(WORKSPACE + os.sep) and path != os.path.abspath(CUSTOM_PATH) + os.sep
+            and os.sep + "site-packages" + os.sep not in path)
+
+
+# Python takes a cached .pyc for valid while the source has the same size and the
+# same mtime in WHOLE seconds, so a second save within one second (0.3 -> 0.5)
+# kept the old code for good. The tool scripts and the student's helpers are
+# compiled from the source at every import; everything else uses the cache.
+_cached_code = importlib.machinery.SourceFileLoader.get_code
+
+
+def _get_code(loader, name):
+    path = loader.get_filename(name)
+    if _is_helper(path):
+        _helpers[path] = (name, _stamp(path))
+    elif not name.startswith("pctool_"):
+        return _cached_code(loader, name)
+    return loader.source_to_code(loader.get_data(path), path)
+
+
+importlib.machinery.SourceFileLoader.get_code = _get_code
+
+
+def _forget_helpers():
+    """Take the student's modules out of Python's list: the next import reads the
+    files again, code that is still running keeps the modules it has."""
+    names = {name.partition(".")[0] for name, _ in list(_helpers.values())} | _put_back
+    _helpers.clear()
+    _put_back.clear()
+    importlib.invalidate_caches()
+    return {n: sys.modules.pop(n) for n in list(sys.modules) if n.partition(".")[0] in names}
+
+
 def _load(section):
     """(Re)import one tool script. Never raises; failure keeps the old module."""
-    spec = SECTIONS[section]
-    path = spec["path"]
+    path = SECTIONS[section]["path"]
     st = _state[section]
-    if not os.path.isfile(path):
-        st["module"], st["error"], st["mtime"] = None, None, None
+    stamp = _stamp(path) if os.path.isfile(path) else None
+    if stamp is None:
+        st["module"], st["error"], st["stamp"] = None, None, None
         return
-    try:
-        mtime = os.path.getmtime(path)
-    except OSError:
-        return
-    if st["mtime"] == mtime and (st["module"] is not None or st["error"] is not None):
+    helpers = list(_helpers.items()) if section == "custom" else []
+    changed = any(_stamp(p) != seen for p, (name, seen) in helpers if name)
+    arrived = any(_stamp(p) != seen for p, (name, seen) in helpers if not name)
+    if st["stamp"] == stamp and not changed and not arrived:
         return   # unchanged since the last (successful OR failed) attempt
+    for p, (name, _) in helpers:     # folders are watched only until the next attempt
+        if not name:
+            _helpers.pop(p, None)
+    importlib.invalidate_caches()
+    old = {}
+    st["stamp"] = stamp
     try:
+        if changed or (section == "custom" and _put_back):
+            old = _forget_helpers()
         mod_spec = importlib.util.spec_from_file_location("pctool_" + section, path)
         mod = importlib.util.module_from_spec(mod_spec)
         mod_spec.loader.exec_module(mod)
-        st["module"], st["error"], st["mtime"] = mod, None, mtime
+        # The list must come out as well: Python 3.14 evaluates annotations only
+        # when they are read, so a forgotten import of Field shows up here.
+        _tools_of(section, mod)
+        st["module"], st["error"] = mod, None
         # The replaced module (old weights, buffers) just lost its last strong
         # reference — collect NOW so RSS follows edits instead of creeping.
         # (Swapped LIBRARY versions still need /reload: sys.modules caches by
         # name and only a fresh interpreter truly forgets them.)
         import gc
         gc.collect()
-    except Exception:
-        # keep st["module"] (last good) — only record what went wrong
-        st["error"], st["mtime"] = "import error: " + _brief(traceback.format_exc()), mtime
+    except (Exception, SystemExit):
+        # keep st["module"] (last good) and the helpers it was made of — only
+        # record what went wrong
+        st["error"] = "import error: " + _brief(traceback.format_exc())
+        sys.modules.update(old)
+        _put_back.update(n.partition(".")[0] for n in old)
+        if section == "custom":
+            # a missing helper may still come: try again when a file appears
+            # in one of the folders where it was looked for
+            for folder in set(sys.path) | {os.path.dirname(p) for p in list(_helpers)}:
+                if _is_helper(folder):
+                    _helpers[folder] = ("", _stamp(folder))
 
 
 def _refresh():
-    """mtime-driven reload sweep — cheap (one stat per script per request)."""
+    """mtime-driven reload sweep — cheap (one stat per script and helper per request)."""
     with _state_lock:
         for name, spec in SECTIONS.items():
             if spec["enabled"]():
@@ -130,9 +201,8 @@ def _param_info(annotation):
     return type_map.get(annotation, "string"), desc
 
 
-def _tools_of(section):
+def _tools_of(section, mod):
     """Public functions of a loaded module -> tool descriptors."""
-    mod = _state[section]["module"]
     if mod is None:
         return []
     out = []
@@ -243,7 +313,7 @@ def list_tools():
             if not spec["enabled"]():
                 continue
             sections.append(name)
-            tools.extend(_tools_of(name))
+            tools.extend(_tools_of(name, _state[name]["module"]))
             if _state[name]["error"]:
                 errors[name] = _state[name]["error"]
     # "sections" is the authority the client renders from — section names,
@@ -279,7 +349,7 @@ async def call_tool(api_name: str, request: Request):
             for p in inspect.signature(fn).parameters.values():
                 params.append(p.name if p.default is p.empty else "{}={!r}".format(p.name, p.default))
             return {"ok": False, "error": "{}\nsignature: {}({})".format(e, func, ", ".join(params))}
-        except Exception:
+        except (Exception, SystemExit):
             return {"ok": False, "error": traceback.format_exc(limit=8)[-2000:]}
         finally:
             _busy.discard(api_name)
@@ -294,7 +364,7 @@ async def call_tool(api_name: str, request: Request):
 @app.post("/wake")
 async def redeem_wake(request: Request):
     """Redeem a one-shot wake ticket (reserved by the utils_wake_reserve tool).
-    POST http://localhost/wake with {"wake_id": "...", "note": "optional"} —
+    POST http://localhost/physicar-ext/wake with {"wake_id": "...", "note": "optional"} —
     the id rides in the body, never in the URL (URLs land in access logs)."""
     import pcwake
     try:

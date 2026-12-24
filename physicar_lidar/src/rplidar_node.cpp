@@ -449,6 +449,8 @@ public:
         rclcpp::Time start_scan_time;
         rclcpp::Time end_scan_time;
         double scan_duration;
+        int failed_grabs = 0;
+        bool scan_seen = false;   // since the motor was started
         rclcpp::executors::SingleThreadedExecutor exec;
         exec.add_node(shared_from_this());
         while (rclcpp::ok() && !need_exit) {
@@ -470,6 +472,18 @@ public:
             op_result = drv->grabScanDataHq(nodes, count);
             end_scan_time = this->now();
             scan_duration = (end_scan_time - start_scan_time).seconds();
+
+            // Three time limits (2 s each) in a row without a scan: the USB cable came off or the LiDAR
+            // lost its power, and the library never takes the device up again. So the node ends; the
+            // launch file starts it anew, and it connects as soon as the LiDAR is there again.
+            // Counted from the first scan on: a LiDAR that is slow to get up to speed is waited for.
+            if (op_result == SL_RESULT_OK || !is_scanning) {
+                scan_seen = (op_result == SL_RESULT_OK);
+                failed_grabs = 0;
+            } else if (scan_seen && ++failed_grabs >= 3) {
+                RCLCPP_ERROR(this->get_logger(), "No data from the LiDAR any more; starting anew");
+                break;
+            }
 
             if (op_result == SL_RESULT_OK) {
                 if(scan_frequency_tunning_after_scan) { //Set scan frequency(For Slamtec Tof lidar)
@@ -497,8 +511,11 @@ public:
                                 if ((angle_value - angle_compensate_offset) < 0) angle_compensate_offset = angle_value;
                                 for (j = 0; j < angle_compensate_multiple; j++) {
                                     int angle_compensate_nodes_index = angle_value-angle_compensate_offset + j;
-                                    if(angle_compensate_nodes_index >= angle_compensate_nodes_count)
-                                        angle_compensate_nodes_index = angle_compensate_nodes_count - 1;
+                                    if (angle_compensate_nodes_index >= angle_compensate_nodes_count) {
+                                        // a circle: after the last place comes the first one, straight ahead (unless it has a measurement of its own)
+                                        angle_compensate_nodes_index -= angle_compensate_nodes_count;
+                                        if (angle_compensate_nodes[angle_compensate_nodes_index].dist_mm_q2 != 0) continue;
+                                    }
                                     angle_compensate_nodes[angle_compensate_nodes_index] = nodes[i];
                                 }
                             }

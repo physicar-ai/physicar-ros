@@ -4,11 +4,11 @@
 # Usage (host terminal):
 #   # 1. Localization (uses saved map)
 #   ros2 launch nav2_bringup localization_launch.py \
-#       map:=/path/to/map.yaml params_file:=<this file> use_sim_time:=true
+#       map:=/path/to/map.yaml params_file:=<this file> use_sim_time:=true   # false on the real robot
 #
 #   # 2. Navigation
 #   ros2 launch nav2_bringup navigation_launch.py \
-#       params_file:=<this file> use_sim_time:=true
+#       params_file:=<this file> use_sim_time:=true   # false on the real robot
 
 amcl:
   ros__parameters:
@@ -124,7 +124,7 @@ controller_server:
       motion_model: "ackermann"
       ackermann:
         plugin: "mppi::AckermannMotionModel"
-        min_turning_r: 0.4
+        min_turning_r: 0.5   # wheelbase 0.18 m / tan(20 deg) = 0.495 m: the car cannot turn tighter
       visualize: true
       regenerate_noises: true
       TrajectoryVisualizer:
@@ -281,13 +281,13 @@ planner_server:
       analytic_expansion_max_length: 3.0
       analytic_expansion_max_cost: 200.0
       analytic_expansion_max_cost_override: false
-      minimum_turning_radius: 0.40
+      minimum_turning_radius: 0.50   # as min_turning_r above
       reverse_penalty: 2.0
       change_penalty: 0.2
       non_straight_penalty: 1.2
       cost_penalty: 2.0
       retrospective_penalty: 0.025
-      lookup_table_size: 20.0
+      lookup_table_size: 10.0
       cache_obstacle_heuristic: false
       debug_visualizations: false
       downsample_costmap: false

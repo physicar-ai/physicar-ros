@@ -16,24 +16,24 @@ find_package(tf2_ros REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(Eigen3 REQUIRED)
 
-add_executable(laser_odom_node src/laser_odom_node.cpp)
-target_include_directories(laser_odom_node PRIVATE
-  include
-  ${EIGEN3_INCLUDE_DIRS}
-)
-target_link_libraries(laser_odom_node PRIVATE
-  rclcpp::rclcpp
-  ${sensor_msgs_TARGETS}
-  ${nav_msgs_TARGETS}
-  ${std_srvs_TARGETS}
-  ${geometry_msgs_TARGETS}
-  tf2::tf2
-  tf2_ros::tf2_ros
-  tf2_geometry_msgs::tf2_geometry_msgs
-)
-
-install(TARGETS laser_odom_node
-  DESTINATION lib/${PROJECT_NAME}
-)
+# laser_odom_node: /scan_filtered + /imu -> /odom/laser   odom_node: /odom/laser + /imu -> /odom and its TF
+foreach(node laser_odom_node odom_node)
+  add_executable(${node} src/${node}.cpp)
+  target_include_directories(${node} PRIVATE
+    include
+    ${EIGEN3_INCLUDE_DIRS}
+  )
+  target_link_libraries(${node} PRIVATE
+    rclcpp::rclcpp
+    ${sensor_msgs_TARGETS}
+    ${nav_msgs_TARGETS}
+    ${std_srvs_TARGETS}
+    ${geometry_msgs_TARGETS}
+    tf2::tf2
+    tf2_ros::tf2_ros
+    tf2_geometry_msgs::tf2_geometry_msgs
+  )
+  install(TARGETS ${node} DESTINATION lib/${PROJECT_NAME})
+endforeach()
 
 ament_package()

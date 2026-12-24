@@ -2,7 +2,7 @@
 #
 # These are the *defaults* used when /opt/physicar/userdata/joy_mapping.json is
 # absent.  At runtime the user can override any value via the ROS service
-# /physicar_joy_teleop/set_mapping or the REST endpoint POST /joy/mapping;
+# /physicar_joy_teleop/set_mapping or the REST endpoint POST /teleop/joy/mapping;
 # changes can be persisted by setting save_to_file=true, which writes
 # /opt/physicar/userdata/joy_mapping.json.  On next boot the node loads the JSON
 # instead of these defaults.
@@ -55,7 +55,7 @@ physicar_joy_teleop:
 
     # Master enable flag.  Toggle at runtime with
     #   ros2 param set /physicar_joy_teleop enabled false
-    # or REST POST /joy/enabled  {"enabled": false}.  When false this node
-    # publishes nothing on /speed,/steering,/camera/* and reports
+    # or REST POST /teleop/joy/enabled  {"enabled": false}.  When false this node
+    # publishes nothing on /teleop/speed, /teleop/steering, /teleop/camera/* and reports
     # drive_engaged/camera_engaged=false in its status, letting other nodes drive.
     enabled: true

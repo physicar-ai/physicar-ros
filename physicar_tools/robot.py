@@ -71,12 +71,11 @@ def odom():
 
 
 def odom_reset():
-    """POST /odom/reset — zero the odometry now (laser odometry + EKF → (0, 0, 0)
-    in `odom`). Call it after the real robot was lifted and set down somewhere
-    else (odometry does not notice that by itself) or to make the current spot
-    the new origin. The simulator does it by itself after Reset Positions and
-    after the car is moved in the 3D view. The next /odom reflects it within
-    ~0.1 s.
+    """POST /odom/reset — zero the odometry now (→ (0, 0, 0) in `odom`). Call it
+    after the real robot was lifted and set down somewhere else (odometry does
+    not notice that by itself) or to make the current spot the new origin. The
+    simulator does it by itself after Reset Positions and after the car is moved
+    in the 3D view. The next /odom reflects it within ~0.1 s.
     """
     r = requests.post("http://localhost/odom/reset", timeout=15)
     r.raise_for_status()
@@ -176,10 +175,11 @@ def imu():
 
 
 def lidar(
-    step: Annotated[float, Field(description="Angular step in degrees, 0.5~30 (default 5 → 72 points; use 1 for the full 360-point scan).")] = 5.0,
+    step: Annotated[float, Field(description="Angular step in degrees, 0.5~30: 0.5 gives about 720 values, 1 gives 360, the default 5 gives 72.")] = 5.0,
 ):
     """GET /lidar — 360° LiDAR distance scan. Returns angle→distance(m).
-    0°=front, +90°=left, -90°=right, 180°=rear. Range 0.15m~16m.
+    0°=front, +90°=left, -90°=right, 180°=rear. Range 0.15m~16m; null = nothing
+    measured in that direction (common on the real robot): leave it out.
     Sectors: front -45..45, left 45..135, right -135..-45, rear beyond ±135
     (130 is rear-left). Straight ahead = the "0" key.
     """
@@ -460,7 +460,7 @@ def audio():
 _RESTART_PLAN = (
     "POST /api/restart restarts the robot software — the whole ROS stack and the web server "
     "(sim: supervisorctl restart physicar; real robot: systemctl restart physicar.service). "
-    "The car stops; every running program loses the robot (student scripts, Racing courses, "
+    "The car stops; every running program loses the robot (student scripts, tutorials, "
     "SLAM/Nav2); the Web API and the robot_* tools are away until the stack is back up "
     "(longer when a pending update rebuilds). Check afterwards with robot_info or "
     "GET http://localhost/health."

@@ -55,6 +55,8 @@ drive; each flashed kit makes its own identity and hotspot at first boot.
 Removed from the copy:
 - SSH host keys (`/etc/ssh/ssh_host_*`); `/etc/machine-id` is emptied and
   `/var/lib/dbus/machine-id` removed unless it is the usual link to it.
+- `/etc/cloud/cloud.cfg.d/99-physicar-hostname.cfg`, which keeps this robot's
+  name over a reboot (each kit's `physicar.sh` puts it back after setting its own).
 - NetworkManager's `secret_key` and every saved network with its password:
   keyfiles in `/etc/NetworkManager/system-connections/` (the hotspot's
   included) and the profiles NetworkManager keeps as `/etc/netplan/90-NM-*.yaml`
@@ -67,6 +69,7 @@ Removed from the copy:
   partition, which is replaced by a plain wired-only file.
 - This robot's update state: `/opt/physicar/.physicar-update-pending` and
   `.physicar-update-skip`.
+- The menu its rear screen showed last: `/opt/physicar/userdata/kiosk.json`.
 
 Not removed, so check the source robot first:
 - `/opt/physicar/userdata/`: a `password` there replaces every kit's own
@@ -154,13 +157,17 @@ paths:
    scripts (udev runs them from the repo), `cyclonedds.xml`, bashrc hook.
 2. **Boot-refreshed** — `physicar.sh` re-applies it every boot when the repo
    copy changed: snap chromium kiosk policy, NM dispatcher hook (root-owned
-   file requirement), the PWM overlay dtbo (recompiled; applies next boot),
+   file requirement), the cloud-init host name drop-in, the PWM overlay dtbo
+   (recompiled; both apply next boot),
    code-server binary (pinned by `deploy/code-server-version`), code-server
-   webview patches and settings merge, DDS sysctl values.
+   webview patches and settings merge, DDS sysctl values, Jupyter kernel file.
 3. **Install-only — NOT updatable in the field.** Changing any of these
    requires a new SD image: apt/pip package set (except the `physicar`
    package, which the updater upgrades), ufw rules, `config.txt` lines,
    sudoers, group memberships, usb_modeswitch config, DKMS drivers, kernel.
+   New installations and images take the ROS packages of one dated snapshot
+   (`ros-snapshot.sh` holds the date) and the pip versions of
+   `pip-versions.txt`, not the newest of the day.
 
 `deploy/real/**` is never read by the simulator; sim-shared surfaces are
 `physicar_webserver/`, `physicar_tools/`, the ROS packages, `updater.sh`,

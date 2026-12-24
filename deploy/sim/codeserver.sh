@@ -56,6 +56,7 @@ converge_codeserver_version() {
        && [ "$(code-server --version 2>/dev/null | grep -oEm1 '^[0-9]+\.[0-9]+\.[0-9]+' || true)" = "$CS_PIN" ]; then
       echo "[code-server] now $CS_PIN"
       CS_UPDATED=1
+      sudo rm -rf /root/.cache/code-server   # the archives the install script keeps (over 200 MB per version)
     else
       echo "[code-server] WARNING: update failed — keeping ${CS_CUR:-none}"
     fi
@@ -74,14 +75,18 @@ patch_codeserver_webview_media() {
 
   # Allow-list patterns per code-server generation (each patched idempotently):
   #  A) legacy literal allow string
-  #  B) 4.12x workbench JS — allow list built as a JS array
-  #  C) 4.12x inner webview iframe (pre/index.html) — allowRules array
+  #  B) workbench JS — allow list built as a JS array
+  #  C) inner webview iframe (pre/index.html) — allowRules array
+  # B and C name only the entries that every version has: 4.151 adds
+  # local-network-access by itself, for the browsers that know it.
   local A_OLD='clipboard-read; clipboard-write'
   local A_NEW='clipboard-read; clipboard-write; microphone; camera'
-  local B_OLD='"cross-origin-isolated","autoplay","local-network-access"'
-  local B_NEW='"cross-origin-isolated","autoplay","local-network-access","microphone","camera"'
-  local C_OLD="'cross-origin-isolated;', 'autoplay;', 'local-network-access;'"
-  local C_NEW="'cross-origin-isolated;', 'autoplay;', 'local-network-access;', 'microphone;', 'camera;'"
+  local B_OLD='"cross-origin-isolated","autoplay"'
+  local B_NEW='"cross-origin-isolated","autoplay","microphone","camera"'
+  local C_OLD="'cross-origin-isolated;', 'autoplay;'"
+  local C_NEW="'cross-origin-isolated;', 'autoplay;', 'microphone;', 'camera;'"
+  # there already, also from the pattern of an earlier release
+  local B_HAS='"microphone","camera"' C_HAS="'microphone;', 'camera;'"
 
   local n=0 f changed
   while IFS= read -r f; do
@@ -89,10 +94,10 @@ patch_codeserver_webview_media() {
     if grep -qF "$A_OLD" "$f" && ! grep -qF "$A_NEW" "$f"; then
       sudo sed -i "s/$A_OLD/$A_NEW/g" "$f" && changed=1
     fi
-    if grep -qF "$B_OLD" "$f" && ! grep -qF "$B_NEW" "$f"; then
+    if grep -qF "$B_OLD" "$f" && ! grep -qF "$B_HAS" "$f"; then
       sudo sed -i "s/$B_OLD/$B_NEW/g" "$f" && changed=1
     fi
-    if grep -qF "$C_OLD" "$f" && ! grep -qF "$C_NEW" "$f"; then
+    if grep -qF "$C_OLD" "$f" && ! grep -qF "$C_HAS" "$f"; then
       sudo sed -i "s|$C_OLD|$C_NEW|g" "$f" && changed=1
     fi
     [ "$changed" = "1" ] && n=$((n+1))
@@ -103,7 +108,7 @@ patch_codeserver_webview_media() {
   # the patched allow-lists. If none do, a code-server update changed the
   # pattern shape (it happened at 4.12x already) — warn loudly so it shows up
   # in the boot log instead of mic/cam just silently breaking.
-  if ! grep -rqF -e "$A_NEW" -e "$B_NEW" -e "$C_NEW" "$cs_vscode/out" 2>/dev/null; then
+  if ! grep -rqF -e "$A_NEW" -e "$B_HAS" -e "$C_HAS" "$cs_vscode/out" 2>/dev/null; then
     echo "[media-patch] WARNING: no known allow-list pattern found in this code-server version — webview mic/cam will stay blocked until the patterns in this function are updated"
   fi
 
@@ -125,21 +130,27 @@ if n and s2 != s:
     open(p, 'w', encoding='utf-8').write(s2)
     print('[media-patch] CSP hash resynced: ' + p)
 PYCSP
-  done < <(grep -rlF "$C_NEW" "$cs_vscode/out" --include='*.html' 2>/dev/null)
+  done < <(grep -rlF "$C_HAS" "$cs_vscode/out" --include='*.html' 2>/dev/null)
 }
 
-# ── Webview service-worker non-blocking patch (idempotent, every boot) ──
-# VS Code's webview bootstrap (pre/index.html) AWAITS a ServiceWorker
-# update() before rendering any webview content, and Chrome throttles
-# repeated update jobs on one registration by ~60s (several webviews x page
-# reloads hit this constantly) — a throttled job blanked every panel for the
-# full delay: the "sometimes instant, sometimes 1-2 min blank" lottery
-# (real devices and cloud sim alike; measured 59s stalls on-device).
-# The SW scope embeds the build commit (/stable-<commit>/...), so a
-# code-server update lands on a fresh scope and stale resources are
-# impossible — the blocking wait is redundant; make it fire-and-forget and
-# resync the CSP script hash. A code-server update restores the stock file,
-# so re-apply every boot (no-op when already patched).
+# ── Webview service-worker patch (idempotent, every boot) ──
+# A web page inside the editor (the PhysiCar panel, app.physicar) gets its files
+# through VS Code's webview ServiceWorker. Two things in the start of such a
+# page (pre/index.html) could keep it blank:
+# - It AWAITS an update() of that worker, and Chrome can hold an update job
+#   back for ~60s (real devices and cloud sim alike). Not awaiting it is not
+#   enough: register() of the next page waits in the same queue. The SW scope
+#   embeds the build commit (/stable-<commit>/...), so a code-server update
+#   lands on a fresh scope and stale resources are impossible: no check at all.
+# - It waits until that worker controls the page and hands the files to "the
+#   controller". On a browser's first visit a page can load just before the
+#   worker takes over. It then stays with code-server's own worker (scope /),
+#   which drops the files, or with none and waits for ever: a blank panel or a
+#   spinner that never ends, until the window is loaded again. The files go to
+#   the worker of the page's own registration instead. Do not wait for its
+#   state "activated": WebKit once told a page "activating" and nothing more.
+# The CSP script hash is resynced. A code-server update restores the stock
+# file, so re-apply every boot (no-op when already patched).
 patch_codeserver_webview_sw() {
   local cs_bin cs_vscode f
   cs_bin=$(readlink -f "$(command -v code-server)" 2>/dev/null) || return 0
@@ -151,25 +162,27 @@ patch_codeserver_webview_sw() {
 import base64, hashlib, re, sys
 p = sys.argv[1]
 src = open(p, encoding="utf-8").read()
-old = "registration = await registration.update();"
-if old not in src:
-    if "registration.update().catch" not in src:
-        print("[sw-patch] WARNING: known pattern not found in this code-server version — webviews may stall behind Chrome's SW update throttle until this patch is updated")
+if "ownWorker" in src:
     sys.exit(0)
 m = re.search(r'(<script async type="module">)(.*?)(</script>)', src, re.S)
-if not m:
-    print("[sw-patch] WARNING: inline script block not found"); sys.exit(0)
-script = m.group(2).replace(old,
-    "/* PhysiCar: fire-and-forget — Chrome throttles repeated update() jobs\n"
-    "\t\t\t\t\t\t   ~60s and awaiting blanks every webview for the delay; the SW\n"
-    "\t\t\t\t\t\t   scope embeds the build commit, so stale resources are\n"
-    "\t\t\t\t\t\t   impossible after a code-server update. */\n"
-    "\t\t\t\t\t\tregistration.update().catch(() => {});", 1)
+script = m.group(2) if m else ""
+# the wait for the worker: the stock lines, or what this patch made of them before
+wait = re.compile(r"if \(navigator\.serviceWorker\.controller\) \{(?:(?!return resolve).)*?"
+                  r"'controllerchange', r, \{ once: true \}\);\s*\}\);\s*\}\n", re.S)
+ready = "const workerReady = new Promise("
+send = "assertIsDefined(navigator.serviceWorker.controller).postMessage("
+if (len(wait.findall(script)), script.count(ready), script.count(send)) != (1, 1, 3):
+    print("[sw-patch] WARNING: known pattern not found in this code-server version — webviews may stay blank on a first visit until this patch is updated")
+    sys.exit(0)
+script = wait.sub(lambda _: "/* PhysiCar: this page's own worker, whoever controls the page; no update check */\n"
+    "\t\t\t\t\townWorker = () => [registration.active, navigator.serviceWorker.controller].find(w => w?.scriptURL.startsWith(registration.scope));\n"
+    "\t\t\t\t\twhile (!ownWorker()) { await new Promise(r => setTimeout(r, 20)); }\n", script)
+script = script.replace(ready, "let ownWorker;\n\t\t" + ready).replace(send, "assertIsDefined(ownWorker()).postMessage(")
 out = src[:m.start(2)] + script + src[m.end(2):]
 h = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode()
 out = re.sub(r"script-src 'sha256-[A-Za-z0-9+/=]+'", "script-src 'sha256-" + h + "'", out, count=1)
 open(p, "w", encoding="utf-8", newline="\n").write(out)
-print("[sw-patch] webview SW update made non-blocking")
+print("[sw-patch] webviews hand their files to their own worker")
 PYSW
 }
 

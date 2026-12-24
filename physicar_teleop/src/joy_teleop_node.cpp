@@ -1,4 +1,4 @@
-// joy_teleop_node.cpp — 1:1 port of joy_teleop_node.py
+// joy_teleop_node.cpp — gamepad teleoperation: /joy → /teleop/speed, /teleop/steering, /teleop/camera/pan, /teleop/camera/tilt
 //
 // SPDX-License-Identifier: LicenseRef-PhysiCar-Community-1.0
 // Copyright (c) 2026 AICASTLE Inc.

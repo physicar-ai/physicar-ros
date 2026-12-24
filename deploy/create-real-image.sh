@@ -41,6 +41,9 @@ scrub_root() {
   dd if=/dev/zero of="$root/etc/machine-id" bs=64 count=1 conv=notrunc,fsync status=none
   : > "$root/etc/machine-id"
   wipe_rm "$root/var/lib/dbus/machine-id"   # unless it is the usual link to /etc/machine-id
+  # keeps this robot's name in /etc/hostname: without it cloud-init starts the copy as
+  # "physicar"; physicar.sh then names the new board and puts the file back
+  rm -f "$root/etc/cloud/cloud.cfg.d/99-physicar-hostname.cfg"
   wipe_rm "$root/var/lib/NetworkManager/secret_key"
   # Saved networks and their passwords. NetworkManager on Ubuntu keeps the
   # profiles it makes (nmcli, the rear screen, and the Imager's network that
@@ -56,6 +59,8 @@ scrub_root() {
   wipe_rm "$root"/var/log/cloud-init.log* "$root"/var/log/cloud-init-output.log*
   # this robot's update state (a tag skipped here must not be skipped on every kit)
   wipe_rm "$root/opt/physicar/.physicar-update-pending" "$root/opt/physicar/.physicar-update-skip"
+  # the menu this robot's rear screen showed last: a new kit starts with the first one
+  wipe_rm "$root/opt/physicar/userdata/kiosk.json"
 }
 
 # The boot partition: Raspberry Pi Imager writes the Wi-Fi it was given, with
@@ -195,6 +200,7 @@ src_size_g=$(( src_bytes / 1024 / 1024 / 1024 ))
 log "Copying $SOURCE -> $img_path (${src_size_g}G)..."
 pv -petras "$src_bytes" < "$SOURCE" | dd of="$img_path" bs=4M conv=fsync iflag=fullblock 2>/dev/null
 sync
+[[ -z "${swap_mb:-}" ]] || swapon /swapfile || warn "swap stays off until the next boot"   # off since step 3
 
 # Step 5b: remove this robot's identity from the copy (see scrub_root)
 log "Removing this robot's SSH host keys, machine-id, saved Wi-Fi networks and update state from the copy..."

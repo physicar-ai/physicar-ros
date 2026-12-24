@@ -33,14 +33,7 @@ the ext4 root partition is not needed.
    instance-id: recovery-1
    ```
 
-4. **`cmdline.txt`** — change the `i=` value on the single line to match (leave the
-   rest untouched):
-
-   ```
-   ... ds=nocloud;i=recovery-1
-   ```
-
-5. Eject, put the card back in the robot, and boot. After **1–2 min**, log in with
+4. Eject, put the card back in the robot, and boot. After **1–2 min**, log in with
    the new password:
 
    ```bash
@@ -49,7 +42,7 @@ the ext4 root partition is not needed.
 
    The hotspot (`physicar-XXXX`) password becomes the same value.
 
-6. **Remove the blocks again.** `bootcmd` runs at every boot and writes this password
+5. **Remove the blocks again.** `bootcmd` runs at every boot and writes this password
    back each time: a password changed later in the console, or **Reset to Default**,
    would silently return to it. Delete the `chpasswd:` and `bootcmd:` blocks you added
    — from the card (`system-boot/user-data`) or on the robot:
@@ -61,7 +54,8 @@ the ext4 root partition is not needed.
 ## Verify / revert
 
 - **If it didn't work**: re-open `system-boot` and check for `recover-ran.txt`.
-  Present → it ran (check password/typos); absent → `instance-id` wasn't changed in
-  both files.
+  Present → it ran (check password/typos); absent → the `bootcmd:` block is missing
+  or its indentation is wrong. The login password is set only when `instance-id` has
+  changed.
 - **Back to the auto-generated password**: `sudo rm -f /opt/physicar/userdata/password && sudo reboot`
-  (with the blocks of step 6 removed — otherwise the boot writes the password back).
+  (with the blocks of step 5 removed — otherwise the boot writes the password back).

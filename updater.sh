@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# updater.sh — Safe periodic background updater for physicar-ros
+# updater.sh — Safe updater for physicar-ros
 #
-# Launched by physicar.sh in background. Checks for new version tags.
-# On update: force-checkout → signal physicar.sh to rebuild+relaunch.
-# One-shot boot mode (--boot): synchronous update before first launch,
-# so a networked boot comes up already on the latest version.
+# --boot (physicar.sh, before the first launch): checkout and build of the newest
+# version tag, so a networked boot comes up already on the latest version.
+# In the background (physicar.sh, after the launch): only looks for a newer tag —
+# the next boot applies it — and upgrades the physicar pip package.
 #
 # Safety guarantees:
 #   - checkout -f: an update overwrites local edits in the checkout (DEV=true in
@@ -28,7 +28,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$SCRIPT_DIR"
 WORKSPACE_DIR="$(cd "$REPO_DIR/../.." && pwd)"  # /opt/physicar
 INTERVAL="${PHYSICAR_UPDATE_INTERVAL:-60}"  # default: 1 minute
-SIGNAL_FILE="/tmp/.physicar-update-ready"
 # "<target tag or rev> <fallback rev>": an update that is not built yet. On the
 # disk, not in /tmp (emptied at boot): it must outlive a power cut.
 PENDING_UPDATE_FILE="$WORKSPACE_DIR/.physicar-update-pending"
@@ -184,9 +183,7 @@ repair_repo() {
 }
 
 # ── check_repo_health ───────────────────────────────────
-# Detect git repo corruption. Try lightweight repair first
-# to preserve student work, fall back to re-clone only if
-# repair fails.
+# Detect git repo corruption and repair it without touching the working tree.
 check_repo_health() {
     if ! git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1; then
         log "not a valid git repo (.git missing), attempting reinit..."
@@ -203,26 +200,6 @@ check_repo_health() {
     return 0
 }
 
-# ── reclone_repo ─────────────────────────────────────────
-reclone_repo() {
-    local backup="${REPO_DIR}.corrupt.$(date +%s)"
-    log "backing up corrupt repo to $backup"
-    mv "$REPO_DIR" "$backup" 2>/dev/null || {
-        log "failed to move corrupt repo"
-        return 1
-    }
-    if timeout 120 git clone "$REPO_REMOTE" "$REPO_DIR" 2>/dev/null; then
-        log "re-clone successful"
-        rm -rf "$backup"
-        return 0
-    else
-        log "re-clone failed, restoring backup"
-        rm -rf "$REPO_DIR" 2>/dev/null
-        mv "$backup" "$REPO_DIR"
-        return 1
-    fi
-}
-
 # ── built_rev ────────────────────────────────────────────
 # The revision the current install was built from (its stamp), if it is a
 # commit of this repo; else HEAD. That is where a failed update returns to.
@@ -234,6 +211,17 @@ built_rev() {
     else
         git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null
     fi
+}
+
+# ── checkout_files ───────────────────────────────────────
+# git checkout -f that writes only the files that differ. The boot script runs
+# chown -R over the workspace, which gives every file a new ctime: git takes
+# them all for changed, writes them all, and make then compiles every package
+# again. Refreshing the index first makes git compare the contents instead (so
+# a file that a power cut left empty or full of zeros is still written again).
+checkout_files() {
+    git -c gc.auto=0 -c core.fsync=all -C "$REPO_DIR" update-index -q --refresh >/dev/null 2>&1
+    git -c gc.auto=0 -c core.fsync=all -c advice.detachedHead=false -C "$REPO_DIR" checkout -f "$1" 2>/dev/null
 }
 
 # ── force_checkout ───────────────────────────────────────
@@ -251,7 +239,7 @@ force_checkout() {
     echo "$tag $fallback" > "$PENDING_UPDATE_FILE"
     sync  # flush to disk
 
-    if ! git -c gc.auto=0 -c core.fsync=all -c advice.detachedHead=false -C "$REPO_DIR" checkout -f "$tag" 2>/dev/null; then
+    if ! checkout_files "$tag"; then
         log "checkout -f failed for $tag"
         return 1
     fi
@@ -322,7 +310,7 @@ resume_pending_update() {
 return_to_fallback() {
     local rev="$1"
     [[ -n "$rev" && "$rev" != "-" ]] || return 1
-    git -c gc.auto=0 -c core.fsync=all -c advice.detachedHead=false -C "$REPO_DIR" checkout -f "$rev" 2>/dev/null || return 1
+    checkout_files "$rev" || return 1
     sync
 }
 
@@ -420,6 +408,8 @@ safe_build_locked() {
     # Mark build in progress
     echo "$(date +%s)" > "$PENDING_BUILD_FILE"
     sync
+    # Programs newer than "now": the clock is behind, make would take the new sources for old ones.
+    [[ -z "$(find "$WORKSPACE_DIR/build" -maxdepth 2 -newer "$PENDING_BUILD_FILE" -print -quit 2>/dev/null)" ]] || rm -rf "$WORKSPACE_DIR/build"
 
     # Backup current install (atomic rename)
     if [[ -d "$install_dir" ]]; then
@@ -478,7 +468,8 @@ recover_install() {
 # ── safe_pip_upgrade ─────────────────────────────────────
 safe_pip_upgrade() {
     check_disk_space || return 1
-    timeout 60 pip3 install --upgrade --timeout 15 physicar 2>/dev/null || true
+    # runs every minute: only an upgrade is worth a line in the log
+    timeout 60 pip3 install --upgrade --timeout 15 physicar 2>/dev/null | grep '^Successfully installed' || true
 }
 
 # ── re-exec guard ────────────────────────────────────────
@@ -570,6 +561,9 @@ boot_update() {
 if [[ "${1:-}" == "--boot" ]]; then
     if [[ "${DEV:-}" != "true" ]]; then
         log "boot update check..."
+        # A build that a power cut ended: the programs it linked last may be empty (their data was not
+        # on the card yet) and make would take them for finished. The next build starts from nothing.
+        [[ ! -d "$WORKSPACE_DIR/install.bak" ]] || rm -rf "$WORKSPACE_DIR/build"
         recover_install
         # locks a power cut left during a checkout would stop the resume below
         _git_dir=$(resolve_git_dir) && clean_stale_locks "$_git_dir"

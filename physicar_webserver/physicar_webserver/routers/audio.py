@@ -14,7 +14,7 @@ Audio router — command-based playback (see audio_manager.py).
     GET  /audio         current playback list
     GET  /audio/events  SSE command relay (sim browser playback / UI display)
     GET  /audio/file/{id}   local file backing an item (sim browser fetch)
-    WS   /audio/stream  realtime PCM16 (binary frames; close = stop)
+    WS   /audio/stream  realtime PCM16 (binary frames; close it after the sound has ended)
 """
 
 import asyncio
@@ -170,7 +170,8 @@ async def events(request: Request):
 
 @router.websocket("/audio/stream")
 async def stream(ws: WebSocket):
-    """Realtime PCM16 playback: binary frames in, close = stop.
+    """Realtime PCM16 playback: binary frames in. Close it after the sound has ended: closed
+    earlier, the simulator cuts off the rest at once, the real robot plays it to the end.
 
     Query params: sample_rate (default 24000 — OpenAI Realtime), channels
     (default 1), volume (0..1). A JSON text frame {"volume": v} adjusts

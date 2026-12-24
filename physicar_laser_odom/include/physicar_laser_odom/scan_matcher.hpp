@@ -38,6 +38,12 @@ struct Pose2D {
     return {c * p.x - s * p.y + static_cast<float>(x),
             s * p.x + c * p.y + static_cast<float>(y)};
   }
+
+  /// The same movement backwards.
+  Pose2D inverse() const {
+    const double c = std::cos(yaw), s = std::sin(yaw);
+    return {-c * x - s * y, s * x - c * y, -yaw};
+  }
 };
 
 /// Result of a scan match.
@@ -46,17 +52,28 @@ struct MatchResult {
   double fitness = 1e9;   ///< Mean point-to-line residual (lower = better)
   int iterations = 0;     ///< Iterations used
   bool converged = false; ///< Did the solver converge?
+  double fitting = 0;     ///< Share of the source points that lie on a wall of the target (0..1)
 };
 
 // ============================================================================
 //  Point-to-Line ICP  (Censi, ICRA 2008 simplified)
 // ============================================================================
 
-/// Convert a LaserScan into a vector of 2D points (skip NaN/Inf).
+/// Convert a LaserScan into 2D points in the car's frame (skip NaN/Inf).
+///
+/// @param laser_to_base  where the LiDAR sits on the car
+/// @param scan_time      how long the LiDAR needed for this turn [s]; 0 = all rays at one instant (simulator)
+/// @param speed          how fast the car moved meanwhile, in its own frame [m/s, m/s, rad/s]
+///
+/// The LiDAR measures its rays one after the other — one turn clockwise, starting at the front — while the
+/// car moves on. Every point is put where the car saw it from in the MIDDLE of the turn, so that is the
+/// moment the scan stands for. Left as they are, the points of a turning car are twisted and the scan match
+/// reads 1.6 % too much turn for every rad/s.
 inline std::vector<Point2D> scan_to_points(
     const float* ranges, int count,
     float angle_min, float angle_inc,
-    float range_min, float range_max)
+    float range_min, float range_max,
+    const Pose2D& laser_to_base, double scan_time, const Pose2D& speed)
 {
   std::vector<Point2D> pts;
   pts.reserve(count);
@@ -64,14 +81,21 @@ inline std::vector<Point2D> scan_to_points(
     const float r = ranges[i];
     if (!std::isfinite(r) || r < range_min || r > range_max) continue;
     const float a = angle_min + static_cast<float>(i) * angle_inc;
-    pts.push_back(Point2D{r * std::cos(a), r * std::sin(a)});
+    Point2D p = laser_to_base.transform(Point2D{r * std::cos(a), r * std::sin(a)});
+    if (scan_time > 0) {
+      double turned = -a / (2 * M_PI);   // part of the turn done when this ray was measured, 0..1
+      turned -= std::floor(turned);
+      const double t = (turned - 0.5) * scan_time;
+      p = Pose2D{speed.x * t, speed.y * t, speed.yaw * t}.transform(p);
+    }
+    pts.push_back(p);
   }
   return pts;
 }
 
 /// Point-to-Line ICP scan matcher.
 ///
-/// Matches `source` (current scan) against `target` (previous scan)
+/// Matches `source` (current scan) against `target` (reference scan)
 /// to estimate the rigid-body motion between them.
 ///
 /// Algorithm:
@@ -87,7 +111,7 @@ class ScanMatcher {
   int max_iterations = 30;
   double convergence_threshold = 1e-5;  // sum of |dx|+|dy|+|dyaw|
   double max_correspondence_dist = 0.5; // meters
-  double outlier_ratio = 0.75;          // Cauchy kernel scale factor
+  double wall_tolerance = 0.03;         // meters: a point farther from the wall hardly counts (Cauchy weight)
 
   /// Match source scan to target scan.
   /// Returns the estimated rigid transform (dx, dy, dyaw) that moves
@@ -105,6 +129,14 @@ class ScanMatcher {
     MatchResult result;
     Pose2D pose = initial_guess;
 
+    // Points without a wall of their own in the target (a person walking past, the edge of a box seen from
+    // another side) must not pull the pose, so their weight falls off within wall_tolerance. The first round
+    // counts all points alike and the weight then closes in on the typical distance: a first guess that is
+    // some centimetres off still finds home.
+    double scale = 1e3;
+    std::vector<float> distances;
+    distances.reserve(source.size());
+
     for (int iter = 0; iter < max_iterations; ++iter) {
       // Transform source points by current estimate
       std::vector<Point2D> transformed(source.size());
@@ -115,8 +147,9 @@ class ScanMatcher {
       // H * delta = b   (3x3 system)
       Eigen::Matrix3d H = Eigen::Matrix3d::Zero();
       Eigen::Vector3d b = Eigen::Vector3d::Zero();
-      int n_corr = 0;
+      int n_corr = 0, n_fit = 0;
       double residual_sum = 0;
+      distances.clear();
 
       const float max_dist2 = static_cast<float>(
           max_correspondence_dist * max_correspondence_dist);
@@ -141,8 +174,7 @@ class ScanMatcher {
         const double residual = normal.x() * ex + normal.y() * ey;
 
         // Cauchy robust kernel weight
-        const double scale = outlier_ratio * std::sqrt(best_dist2);
-        const double w = 1.0 / (1.0 + (residual * residual) / (scale * scale + 1e-9));
+        const double w = 1.0 / (1.0 + (residual * residual) / (scale * scale));
 
         // Jacobian: d(residual)/d(dx, dy, dyaw)
         const double sx = source[i].x, sy = source[i].y;
@@ -158,8 +190,11 @@ class ScanMatcher {
         b += w * residual * J;
 
         residual_sum += std::abs(residual);
+        distances.push_back(static_cast<float>(std::abs(residual)));
+        if (std::abs(residual) < 3 * wall_tolerance) ++n_fit;
         ++n_corr;
       }
+      result.fitting = static_cast<double>(n_fit) / source.size();
 
       if (n_corr < 6) {
         result.converged = false;
@@ -178,8 +213,14 @@ class ScanMatcher {
       result.fitness = residual_sum / n_corr;
       result.iterations = iter + 1;
 
+      // Close the weight in on the typical distance
+      std::nth_element(distances.begin(), distances.begin() + n_corr / 2, distances.end());
+      const double closer = std::max(wall_tolerance, 3.0 * distances[n_corr / 2]);
+      const bool settled = closer > 0.8 * scale;
+      scale = std::min(scale, closer);
+
       // Check convergence
-      if (std::abs(delta(0)) + std::abs(delta(1)) + std::abs(delta(2))
+      if (settled && std::abs(delta(0)) + std::abs(delta(1)) + std::abs(delta(2))
           < convergence_threshold) {
         result.converged = true;
         break;

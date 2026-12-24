@@ -19,14 +19,16 @@ PHYSICAR_WS="$(dirname "$(dirname "$PHYSICAR_ROS_DIR")")"
 DEPLOY_DIR="$SCRIPT_DIR/real"
 
 # ── Helper: wait for apt/dpkg lock before running apt commands ──
+# On a fresh card Ubuntu installs its own updates as soon as the clock is right
+# and holds the lock while it does (145 packages, 12 minutes measured).
 wait_for_apt() {
-  local max_wait=300 waited=0
+  local max_wait=1800 waited=0
   while fuser /var/lib/dpkg/lock-frontend &>/dev/null 2>&1; do
     if [ $waited -ge $max_wait ]; then
       echo "ERROR: dpkg lock held for over ${max_wait}s, aborting."
       exit 1
     fi
-    echo "  waiting for dpkg lock (${waited}s)..."
+    [ $((waited % 30)) -eq 0 ] && echo "  waiting for dpkg lock (${waited}s)..."
     sleep 5
     waited=$((waited + 5))
   done
@@ -67,6 +69,9 @@ ln -sf "$DEPLOY_DIR/etc/udev/rules.d/99-physicar.rules" /etc/udev/rules.d/99-phy
 # not networkd, so it works with networkd masked.
 mkdir -p /etc/systemd/network
 ln -sf "$DEPLOY_DIR/etc/systemd/network/80-physicar-ap.link" /etc/systemd/network/80-physicar-ap.link
+
+# Option of the onboard Wi-Fi driver: no channel survey after a search (it stops every name lookup for seconds, see the file)
+ln -sf "$DEPLOY_DIR/etc/modprobe.d/physicar-wifi.conf" /etc/modprobe.d/physicar-wifi.conf
 
 # Time sync on an RTC-less board with 26.04's NTS-only pools (see the file).
 # chronyd's AppArmor profile cannot read a symlink into /opt, so this is a copy;
@@ -151,7 +156,6 @@ tee /etc/apt/apt.conf.d/10physicar-no-autoupdate >/dev/null < "$DEPLOY_DIR/etc/a
 
 # Block snap automatic refresh
 snap set system refresh.hold="forever" 2>/dev/null || true
-snap set system refresh.timer="fri,sat,sun3,4,5" 2>/dev/null || true
 snap refresh --hold 2>/dev/null || true
 
 # Add resolute-updates repo (prevent version mismatch with pre-installed packages)
@@ -210,9 +214,11 @@ grep -q PYTHONPYCACHEPREFIX /etc/environment 2>/dev/null || \
 mkdir -p /opt/physicar/pycache && chown physicar:physicar /opt/physicar/pycache
 
 # ── PiShrink: shrink SD card images (used by create-real-image.sh) ──
+# v26.03.16, by its commit: later versions enlarge the card at the first boot in another way
+# (not tried on our image).
 if [ ! -x /usr/local/bin/pishrink.sh ]; then
   wget -qO /usr/local/bin/pishrink.sh \
-    https://raw.githubusercontent.com/Drewsif/PiShrink/master/pishrink.sh
+    https://raw.githubusercontent.com/Drewsif/PiShrink/a5f9463c01607ab07402c7e75c9cfd4bb3a0e886/pishrink.sh
   chmod +x /usr/local/bin/pishrink.sh
 fi
 
@@ -282,25 +288,10 @@ chown -R physicar:physicar /home/physicar/.config
 
 
 # ── ROS 2 Lyrical ──
-# Download the apt signing key with retries + validation. A transient GitHub
-# error (e.g. HTTP 400) would otherwise be saved verbatim as the "key", giving an
-# invalid keyring -> apt reports the ROS repo as NOT signed -> ros-lyrical install
-# fails -> `set -e` aborts the ENTIRE install (no services/build -> no kiosk).
-_ros_key=/usr/share/keyrings/ros-archive-keyring.gpg
-for _kt in 1 2 3 4 5 6; do
-  curl -fsSL https://raw.githubusercontent.com/ros/rosdistro/master/ros.key -o "$_ros_key" 2>/dev/null || true
-  [ "$(stat -c%s "$_ros_key" 2>/dev/null || echo 0)" -gt 1000 ] && break
-  echo "  ros.key download failed (attempt $_kt/6), retrying in 5s..."
-  sleep 5
-done
-if [ "$(stat -c%s "$_ros_key" 2>/dev/null || echo 0)" -le 1000 ]; then
-  echo "ERROR: could not fetch a valid ROS apt key (network/GitHub issue). Re-run install."
-  exit 1
-fi
-echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/ros-archive-keyring.gpg] http://packages.ros.org/ros2/ubuntu $(lsb_release -cs) main" \
-  | tee /etc/apt/sources.list.d/ros2.list > /dev/null
+# One dated snapshot of the ROS repository, not the newest packages (the date and how to move it on: ros-snapshot.sh).
+# It retries, and stops the install with a clear message when the snapshot cannot be read.
 wait_for_apt
-apt-get update -y
+bash "$SCRIPT_DIR/ros-snapshot.sh"
 wait_for_apt
 apt-get install -y \
   ros-lyrical-ros-base \
@@ -535,8 +526,9 @@ sleep 2
 # match-all DHCP config, so networkd came back and ran DHCP on eth0/wlan0 next
 # to NetworkManager (measured 2026-10-18). Disable the sockets and mask the
 # service, but do not stop it: stopping drops every address for about a minute
-# (eth0 too) and kills the SSH session running this script. It is gone after
-# the reboot that ends the install.
+# (eth0 too) and kills the SSH session running this script. (Once it is masked
+# systemd no longer hears its watchdog and ends it about 3 minutes later; by
+# then NetworkManager holds the addresses, nothing drops.)
 systemctl stop 'netplan-wpa-*' 2>/dev/null || true
 systemctl disable --now systemd-networkd.socket systemd-networkd-resolve-hook.socket \
   systemd-networkd-varlink.socket 2>/dev/null || true
@@ -606,6 +598,7 @@ systemctl enable --now avahi-daemon
 CS_PIN=$(tr -d '[:space:]' < "$PHYSICAR_ROS_DIR/deploy/code-server-version" 2>/dev/null || true)
 if [ ! -f /usr/local/bin/code-server ]; then
   curl -fsSL https://code-server.dev/install.sh | sh -s -- --method=standalone --prefix=/usr/local ${CS_PIN:+--version="$CS_PIN"}
+  rm -rf /root/.cache/code-server   # the archive it keeps (over 200 MB)
 fi
 # 'code' command (so terminal users can do: code file.sh)
 ln -sf /usr/local/bin/code-server /usr/local/bin/code
@@ -631,14 +624,18 @@ patch_codeserver_webview_media() {
 
   # Allow-list patterns per code-server generation (each patched idempotently):
   #  A) legacy literal allow string
-  #  B) 4.12x workbench JS — allow list built as a JS array
-  #  C) 4.12x inner webview iframe (pre/index.html) — allowRules array
+  #  B) workbench JS — allow list built as a JS array
+  #  C) inner webview iframe (pre/index.html) — allowRules array
+  # B and C name only the entries that every version has: 4.151 adds
+  # local-network-access by itself, for the browsers that know it.
   local A_OLD='clipboard-read; clipboard-write'
   local A_NEW='clipboard-read; clipboard-write; microphone; camera'
-  local B_OLD='"cross-origin-isolated","autoplay","local-network-access"'
-  local B_NEW='"cross-origin-isolated","autoplay","local-network-access","microphone","camera"'
-  local C_OLD="'cross-origin-isolated;', 'autoplay;', 'local-network-access;'"
-  local C_NEW="'cross-origin-isolated;', 'autoplay;', 'local-network-access;', 'microphone;', 'camera;'"
+  local B_OLD='"cross-origin-isolated","autoplay"'
+  local B_NEW='"cross-origin-isolated","autoplay","microphone","camera"'
+  local C_OLD="'cross-origin-isolated;', 'autoplay;'"
+  local C_NEW="'cross-origin-isolated;', 'autoplay;', 'microphone;', 'camera;'"
+  # there already, also from the pattern of an earlier release
+  local B_HAS='"microphone","camera"' C_HAS="'microphone;', 'camera;'"
 
   local n=0 f changed
   while IFS= read -r f; do
@@ -646,10 +643,10 @@ patch_codeserver_webview_media() {
     if grep -qF "$A_OLD" "$f" && ! grep -qF "$A_NEW" "$f"; then
       sed -i "s/$A_OLD/$A_NEW/g" "$f" && changed=1
     fi
-    if grep -qF "$B_OLD" "$f" && ! grep -qF "$B_NEW" "$f"; then
+    if grep -qF "$B_OLD" "$f" && ! grep -qF "$B_HAS" "$f"; then
       sed -i "s/$B_OLD/$B_NEW/g" "$f" && changed=1
     fi
-    if grep -qF "$C_OLD" "$f" && ! grep -qF "$C_NEW" "$f"; then
+    if grep -qF "$C_OLD" "$f" && ! grep -qF "$C_HAS" "$f"; then
       sed -i "s|$C_OLD|$C_NEW|g" "$f" && changed=1
     fi
     [ "$changed" = "1" ] && n=$((n+1))
@@ -680,7 +677,7 @@ CSPFIX
   # the patched allow-lists. If none do, a code-server update changed the
   # pattern shape (it happened at 4.12x already) — warn loudly so it shows up
   # in the boot log instead of mic/cam just silently breaking.
-  if ! grep -rqF -e "$A_NEW" -e "$B_NEW" -e "$C_NEW" "$cs_vscode/out" 2>/dev/null; then
+  if ! grep -rqF -e "$A_NEW" -e "$B_HAS" -e "$C_HAS" "$cs_vscode/out" 2>/dev/null; then
     echo "[media-patch] WARNING: no known allow-list pattern found in this code-server version — webview mic/cam will stay blocked until the patterns in this function are updated"
   fi
 }
@@ -869,6 +866,10 @@ rm -f /var/log/alternatives.log*
 : > /var/log/auth.log
 
 rm -f /root/.bash_history /home/physicar/.bash_history
+
+# Downloads nobody needs again (about 2 GB on the card)
+apt-get clean
+rm -rf /root/.cache/code-server /root/.cache/pip /home/physicar/.cache/pip
 
 echo ""
 echo "=========================================="

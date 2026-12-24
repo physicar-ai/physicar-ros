@@ -1,15 +1,18 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="en">
 <head>
 <script>
   /* PhysiCar extension handshake: tells the wrapper webview this page actually
-     rendered. Sent only AFTER the window load event AND a sanity check that
-     core.js really executed — right after a (re)start nginx serves
-     /app while FastAPI is still booting, so the document can load with its
+     rendered. Sent once the page and its scripts are in (DOMContentLoaded) AND a
+     sanity check says that core.js really executed — right after a (re)start nginx
+     serves /app while FastAPI is still booting, so the document can load with its
      CSS/JS missing. A broken render must NOT be confirmed to the wrapper;
      without the handshake it keeps its spinner and reloads the iframe (~8s)
-     until the page comes up healthy. No-op when not embedded. */
-  window.addEventListener("load", function () {
+     until the page comes up healthy. Not the window load event: that one waits for
+     the My App, VNC and simulator frames too, and a student's page that never
+     finishes loading (a camera picture that never comes) would keep the whole App
+     tab on the spinner. No-op when not embedded. */
+  document.addEventListener("DOMContentLoaded", function () {
     if (typeof detectMode !== "function") return;   // core.js missing → not healthy
     var embedded = false;
     try { embedded = !!(window.parent && window.parent !== window); } catch (e) { /* cross-origin */ }
@@ -82,6 +85,7 @@ body{display:flex;flex-direction:row;height:100vh}
    headers always visible, bodies collapsible, open bodies 4:3. */
 #panel-control{background:var(--bg);flex:0 0 auto}
 #panel-myapp,#panel-vnc{display:flex;flex:0 0 auto;border-top:1px solid var(--border)}
+#panel-myapp .sp-head,#panel-vnc .sp-head{white-space:nowrap}   /* narrow column: the name stays on one line */
 #panel-myapp .sp-body,#panel-vnc .sp-body{flex:none;aspect-ratio:4/3;min-height:0}
 .stack-panel.collapsed .sp-body{display:none}
 .sp-caret{font-size:17px;color:var(--fg);width:14px;text-align:center;
@@ -149,7 +153,7 @@ body:not(.sim-mode) #divider2{display:none}
   background:linear-gradient(#8d68d0, var(--accent));
   border:1px solid var(--accent);
   cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-  min-width:90px;max-width:300px;position:relative;text-align:center;
+  min-width:68px;max-width:300px;position:relative;text-align:center;
   box-shadow:0 1px 5px rgba(126,87,194,.45);
   transition:filter .15s, box-shadow .15s}
 #sim-world-btn::after{content:'\25be';position:absolute;right:11px;top:50%;
@@ -223,7 +227,7 @@ body:not(.sim-mode) #divider2{display:none}
 .wm-card.wm-add:hover{color:var(--accent)}
 .wm-add-plus{font-size:28px;line-height:1;font-weight:300}
 .wm-add-label{font-size:11px;font-weight:600;letter-spacing:.02em}
-.wm-card.wm-adding{cursor:default;border-style:dashed;justify-content:center;gap:6px}   /* 테두리는 그대로(점선, 색 변화 없음) — 사장님 */
+.wm-card.wm-adding{cursor:default;border-style:dashed;justify-content:center;gap:6px}   /* the border stays as it is (dashed, no change of color) */
 .wm-card.wm-adding .wm-add-label{color:var(--fg2);align-self:flex-start}
 .wm-card.wm-adding input{width:100%;box-sizing:border-box;background:var(--bg3);border:1px solid var(--border);
   border-radius:6px;color:var(--fg);font-size:11px;font-family:monospace;padding:6px 7px}
@@ -288,6 +292,15 @@ body:not(.sim-mode) #divider2{display:none}
 .sp-shield:hover{background:rgba(255,255,255,.04)}
 .stack-panel.focused .sp-shield{display:none}
 
+/* Enlarged pane (MY APP, VNC or SIMULATOR; the button in its title bar): over the whole page, above the dividers (10)
+   and below the page's windows (1100 and up). Only its box changes: a frame that is moved in the document loads again,
+   and what lies behind the pane goes on. */
+.enlarged{position:fixed;inset:0;z-index:1000;width:auto!important;border:0!important}
+.enlarged .sp-head{cursor:default}
+.enlarged .sp-caret,.enlarged .sp-shield{display:none}
+#panel-myapp.enlarged .sp-body,#panel-vnc.enlarged .sp-body{flex:1;aspect-ratio:auto}
+.press-cover{position:fixed;inset:0;z-index:1050}   /* for 0.4 s after a press on the button */
+
 
 /* ── Divider ── */
 .divider{
@@ -302,8 +315,9 @@ body:not(.sim-mode) #divider2{display:none}
 .right{display:flex;flex-direction:column;min-width:0;flex-shrink:0;background:var(--bg2)}
 .right .panel{width:100%;min-width:0;flex:1;border-left:none}
 .right .panel-title select{font-size:11px;border-radius:5px;padding:1px 4px}
-.right .panel-row{font-size:11px;padding:4px 0}
-.right .panel-value{font-size:13px}
+.right .panel-row{font-size:11px;padding:4px 0;flex-wrap:wrap;gap:0 6px}   /* narrow column: the value goes below its name, whole */
+.right .panel-value{font-size:13px;white-space:nowrap}
+.right .panel-value:last-child{margin-left:auto}
 .right .battery-bar{height:8px;border-radius:4px;margin-top:8px}
 .right .panel-restart{padding:6px !important}
 .right .btn-restart{font-size:12px;padding:4px 12px;border-radius:6px;white-space:nowrap;
@@ -407,6 +421,9 @@ body:not(.sim-mode) #divider2{display:none}
     <div class="stack-panel on" id="panel-myapp">
       <div class="sp-head"><span class="sp-caret">&#9662;</span>MY APP
         <div class="sp-actions">
+          <button class="sp-btn" id="btn-enlarge-myapp" title="Enlarge">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H3v6m18 0V3h-6m0 18h6v-6M3 15v6h6"/></svg>
+          </button>
           <button class="sp-btn" id="btn-open-myapp" title="Open in new tab">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           </button>
@@ -419,6 +436,9 @@ body:not(.sim-mode) #divider2{display:none}
     <div class="stack-panel on" id="panel-vnc">
       <div class="sp-head"><span class="sp-caret">&#9662;</span>VNC
         <div class="sp-actions">
+          <button class="sp-btn" id="btn-enlarge-vnc" title="Enlarge">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H3v6m18 0V3h-6m0 18h6v-6M3 15v6h6"/></svg>
+          </button>
           <button class="sp-btn" id="btn-open-vnc" title="Open in new tab">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
           </button>
@@ -438,6 +458,9 @@ body:not(.sim-mode) #divider2{display:none}
   <div class="sp-head"><span>SIMULATOR</span>
     <button id="sim-world-btn" title="Select world">&hellip;</button>
     <div class="sp-actions">
+      <button class="sp-btn" id="btn-enlarge-sim" title="Enlarge">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3H3v6m18 0V3h-6m0 18h6v-6M3 15v6h6"/></svg>
+      </button>
       <button class="sp-btn" id="btn-open-sim" title="Open in new tab">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
       </button>
@@ -512,7 +535,7 @@ body:not(.sim-mode) #divider2{display:none}
   // excluded). CONTROL folds too — its key driver stays armed regardless.
   APPS.forEach(x => {
     panels[x.id].querySelector('.sp-head').addEventListener('click', (e) => {
-      if (e.target.closest('.sp-actions')) return;
+      if (enlarged || e.target.closest('.sp-actions')) return;
       open[x.id] = !open[x.id];
       save(); render();
     });
@@ -549,6 +572,45 @@ body:not(.sim-mode) #divider2{display:none}
   document.getElementById('btn-open-vnc').addEventListener('click', () => openInTab('/vnc/'));
   document.getElementById('btn-open-sim').addEventListener('click', () => openInTab('/sim/'));
 
+  // Enlarge a pane to the whole page (.enlarged above); the same button or Esc puts everything back. Never saved.
+  const PANES = { myapp: panels.myapp, vnc: panels.vnc, sim: simcol };
+  let enlarged = null;       // 'myapp' | 'vnc' | 'sim'
+  let stackTop = 0;          // the stack gets shorter without the pane: where it was scrolled to
+  const isOpen = (id) => open[id] || enlarged === id;   // a folded pane is open while it is large
+  function enlarge(id){
+    if (id) stackTop = $('stack').scrollTop;
+    enlarged = id;
+    Object.keys(PANES).forEach(k => {
+      const btn = $('btn-enlarge-' + k), on = k === id;
+      PANES[k].classList.toggle('enlarged', on);
+      btn.title = on ? 'Restore' : 'Enlarge';
+      btn.querySelector('path').setAttribute('d', on ? 'M8 3v5H3m18 0h-5V3m0 18v-5h5M3 16h5v5' : 'M9 3H3v6m18 0V3h-6m0 18h6v-6M3 15v6h6');
+    });
+    render();
+    if (!id) $('stack').scrollTop = stackTop;
+  }
+  // A double click on the button is one press: for 0.4 s a cover takes the second one, whatever lies under the mouse then
+  const cover = document.createElement('div');
+  cover.className = 'press-cover';
+  Object.keys(PANES).forEach(k => {
+    const btn = $('btn-enlarge-' + k);
+    btn.addEventListener('mousedown', (e) => {   // the keyboard goes to the page, never to the button: a held arrow drives on
+      e.preventDefault(); document.activeElement.blur(); window.focus();
+    });
+    btn.addEventListener('click', () => {
+      enlarge(enlarged ? null : k);
+      PANES[k].append(cover);
+      setTimeout(() => cover.remove(), 400);
+    });
+  });
+  document.addEventListener('keydown', (e) => {
+    // not while one of the page's windows lies above the pane (Worlds, camera, LiDAR ...): Esc closes that one
+    if (e.key !== 'Escape' || e.repeat || !enlarged ||
+        !PANES[enlarged].contains(document.elementFromPoint(innerWidth / 2, innerHeight / 2))) return;
+    pendingRefocus = null; frames.myapp.blur();   // pressed inside MY APP: the keyboard comes back as well
+    enlarge(null);
+  }, true);
+
   // MyApp liveness: the offline placeholder polls itself back to life, but a
   // RUNNING app that dies leaves its last page frozen in the iframe. The
   // server watches the port (/proc, no HTTP into the app) and pushes state
@@ -561,7 +623,7 @@ body:not(.sim-mode) #divider2{display:none}
     // recovery replaces it without waiting out the placeholder's own backoff,
     // and a program that took the port over from another (a new listener id,
     // never seen down) replaces the old program's page.
-    if (myappWas !== null && now !== myappWas && open.myapp) {
+    if (myappWas !== null && now !== myappWas && isOpen('myapp')) {
       const f = document.getElementById('frame-myapp');
       try { f.contentWindow.location.reload(); }
       catch(err) { f.src = '/myapp/'; }
@@ -580,7 +642,7 @@ body:not(.sim-mode) #divider2{display:none}
     if (typeof setCameraEnabled === 'function') setCameraEnabled(open.camera);
     if (typeof setLidarEnabled === 'function') setLidarEnabled(open.lidar);
     APPS.forEach(x => {
-      const on = !!open[x.id];
+      const on = isOpen(x.id);
       panels[x.id].classList.toggle('collapsed', !on);
    // Load on expand, unload on collapse (reclaim hidden VNC stream resources — keep the existing profile)
       const f = frames[x.id];
@@ -669,7 +731,10 @@ body:not(.sim-mode) #divider2{display:none}
       if (window.parent !== window) window.parent.postMessage({ type: 'physicar-interact' }, '*');
     } catch(e){}
   }
-  document.addEventListener('pointerdown', notifyInteract, true);
+  document.addEventListener('pointerdown', () => {
+    pendingRefocus = null;   // a press on the page itself: the keyboard stays here, not with the frame used just before
+    notifyInteract();
+  }, true);
 
   /* The reveal that activates the tab takes focus (VSCode ties activation to
      focus). The wrapper punts it back into this page; if the interaction was
@@ -768,38 +833,86 @@ body:not(.sim-mode) #divider2{display:none}
 
   // (All stack-panel headers are accordion toggles now — bound above.)
 
-  /* Sim iframe keyboard passthrough: clicking the 3D view moves keyboard
-     focus INTO the same-origin sim frame, where this document's CONTROL key
-     driver can't hear it. Capture the arrows inside the frame, re-dispatch
-     them here, and stop them locally (capture phase — also keeps the
-     viewer's own arrow-pan from fighting the drive). Result: arrow driving
-     works wherever the user last clicked in app.physicar. MyApp/VNC frames
-     are deliberately NOT forwarded — focused there, the keyboard belongs to
-     the student's app. */
-  const simFrame = document.getElementById('frame-sim');
+  /* The keyboard drives wherever in app.physicar the last click was.
+     A click has to bring the keyboard here first: the 3D view, the sticks and the dividers cancel
+     the mouse press, and the browser then leaves the keyboard where it was before the click (Agent
+     chat, terminal, an open file). Fields that use the arrows themselves keep them. */
+  const ARROWS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+  const isField = (el) => !!el && (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' ||
+    (el.tagName === 'INPUT' && !['checkbox', 'button', 'submit', 'reset'].includes(el.type)));
+  function takeKeyboard(win){
+    win.document.addEventListener('pointerdown', (e) => {
+      if (isField(e.target)) return;
+      win.document.activeElement.blur();
+      if (!win.document.hasFocus()) win.focus();
+    }, true);
+  }
+  takeKeyboard(window);
+  // A button pressed with the mouse or a finger gives the keyboard back at once: kept, the browser draws its ring around it
+  // as soon as an arrow key drives. One reached with Tab keeps both. The 3D view does the same for its own (gzweb.js).
+  document.addEventListener('focusin', (e) => { if (e.target.matches('button, a') && !e.target.matches(':focus-visible')) e.target.blur(); });
 
-  simFrame.addEventListener('load', () => {
-    let doc = null;
-    try { doc = simFrame.contentDocument; } catch (e) { return; }   // cross-origin guard
-    if (!doc) return;
-    ['keydown', 'keyup'].forEach(type => {
-      doc.addEventListener(type, (e) => {
-        if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-        // Typing in a sim-page form field (evaluation card, etc.): arrows belong
-        // to the text cursor there, not to driving — don't hijack keydowns.
-        // Keyups are still mirrored (without preventDefault) so a key held
-        // while clicking into the field can't stay latched in the driver.
-        const t = e.target && e.target.tagName;
-        if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT') {
-          if (type === 'keyup') {
-            document.dispatchEvent(new KeyboardEvent('keyup', { key: e.key, code: e.code }));
-          }
-          return;
-        }
-        e.preventDefault(); e.stopPropagation();
-        document.dispatchEvent(new KeyboardEvent(type, { key: e.key, code: e.code }));
-      }, true);
+  /* The frames are documents of their own: this document's CONTROL key driver cannot hear the arrows
+     pressed in there, so they are repeated here. Keyups always are: a key held while clicking
+     somewhere else must not stay down in the driver. For the same reason a frame that loses the
+     keyboard, or loads again while it has it, releases the arrows, like this window does. VNC keeps
+     the keyboard (RViz, a terminal). */
+  const repeatKey = (e) => document.dispatchEvent(new KeyboardEvent(e.type, { key: e.key, code: e.code }));
+  function onFrame(id, use){
+    const f = document.getElementById(id);
+    f.addEventListener('load', () => {
+      let doc = null;
+      try { doc = f.contentDocument; } catch (e) { return; }   // cross-origin guard
+      if (!doc) return;
+      f.contentWindow.addEventListener('blur', releaseArrows);
+      f.contentWindow.addEventListener('pagehide', () => { if (document.activeElement === f) releaseArrows(); });
+      use(f.contentWindow, doc);
     });
+  }
+
+  // The 3D view: stopped there, or the viewer's own arrow-pan fights the drive. A replay keeps them (it seeks).
+  onFrame('frame-sim', (win, doc) => {
+    takeKeyboard(win);
+    ['keydown', 'keyup'].forEach(type => doc.addEventListener(type, (e) => {
+      if (!ARROWS.includes(e.key)) return;
+      const own = isField(e.target) || (win.PcReplay && win.PcReplay.active());
+      if (!own) { e.preventDefault(); e.stopPropagation(); }
+      if (!own || type === 'keyup') repeatKey(e);
+    }, true));
+    // Esc is for this page when the view has no use for it: no window above the picture, no object to let go of, no replay to end
+    doc.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || isField(e.target) || (win.gzInteract && win.gzInteract.selected())) return;
+      const top = doc.elementFromPoint(win.innerWidth / 2, win.innerHeight / 2);
+      if (top && top.tagName === 'CANVAS') setTimeout(() => { if (!e.defaultPrevented) repeatKey(e); });
+    }, true);
+    // like the sliders below: not in the way of the arrows after use, nor after a press on a slider's name (that is a click only)
+    ['pointerup', 'click'].forEach(type => doc.addEventListener(type, (e) => { if (e.target.type === 'range') e.target.blur(); }, true));
+  });
+
+  // MY APP: the student's page comes first. It keeps the arrows (and Esc) when its scripts speak of keys (a
+  // listener need not cancel the key) or import others, when it cancels them and, the arrows, when it, or a
+  // box around the last press, can be scrolled.
+  onFrame('frame-myapp', (win, doc) => {
+    let keys = true;   // until its own script files are read
+    Promise.all([...doc.scripts].filter(x => x.src && new URL(x.src).origin === location.origin)
+      .map(x => fetch(x.src).then(r => r.text()))).then(files => {
+        keys = /key(is)?(down|up|press)|<script[^>]+module[^]*\bimport\b/i.test(doc.documentElement.outerHTML + files.join());
+      }, () => {});
+    const root = doc.scrollingElement || doc.documentElement;
+    let pressed = null;
+    const room = (el) => el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth;
+    const scrolls = (el) => {
+      for (; el && el !== root; el = el.parentElement)
+        if (room(el) && /auto|scroll/.test(win.getComputedStyle(el).overflow)) return true;
+      return room(root);
+    };
+    doc.addEventListener('pointerdown', (e) => { pressed = e.target; if (!doc.hasFocus()) win.focus(); }, true);
+    win.addEventListener('keydown', (e) => {   // on the window, on the way up: after the page's own listeners
+      const at = e.composedPath()[0];          // the field itself, also inside a web component
+      const wanted = e.key === 'Escape' || (ARROWS.includes(e.key) && !scrolls(pressed) && !scrolls(e.target));
+      if (wanted && !(keys || e.defaultPrevented || isField(at))) repeatKey(e);
+    });
+    win.addEventListener('keyup', (e) => { if (ARROWS.includes(e.key)) repeatKey(e); }, true);
   });
 
   /* ── Control (inline) ── */
@@ -811,6 +924,16 @@ body:not(.sim-mode) #divider2{display:none}
     el.addEventListener('pointerup', drop);
     el.addEventListener('touchend', drop);
     el.addEventListener('change', drop);
+  });
+  // A list opened with the mouse: once it is closed again the arrows drive instead of changing the choice
+  ['cam-res', 'lidar-range'].forEach(id => {
+    const el = $(id);
+    let mouse = false;
+    el.addEventListener('pointerdown', () => { mouse = true; });
+    el.addEventListener('blur', () => { mouse = false; });
+    el.addEventListener('keydown', (e) => {
+      if (mouse && ARROWS.includes(e.key)) { e.preventDefault(); el.blur(); repeatKey(e); }
+    });
   });
   const redrawJoysticks = () => { CTRL._drawJoystick('drive'); CTRL._drawJoystick('cam'); };
   requestAnimationFrame(redrawJoysticks);

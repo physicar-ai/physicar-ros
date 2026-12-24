@@ -4,7 +4,7 @@
   Copyright 2025 PhysiCar AI
   
   Ackermann steering vehicle with:
-  - Front wheel drive (FWD) + Ackermann steering
+  - Four wheel drive (one motor turns all four wheels) + Ackermann steering
   - LiDAR sensor
   - Pan-Tilt camera system
   - IMU sensor
@@ -54,7 +54,7 @@
     </visual>
 
     <collision name="base_collision">
-      <origin xyz="0 0 0.06" rpy="0 0 0"/>
+      <origin xyz="0 0 0.042" rpy="0 0 0"/>
       <geometry>
         <box size="0.27 0.09 0.12"/>
       </geometry>
@@ -87,7 +87,7 @@
   <joint name="lidar_joint" type="fixed">
     <parent link="base_link"/>
     <child link="lidar_link"/>
-    <origin xyz="-0.027 0.0 0.1625" rpy="0 0 0"/>
+    <origin xyz="-0.027 0.0 0.1445" rpy="0 0 0"/>  <!-- laser plane 18.2 cm from the floor -->
   </joint>
 
   <!-- ========== PAN-TILT CAMERA SYSTEM ========== -->
@@ -117,13 +117,13 @@
   <joint name="camera_pan_joint" type="revolute">
     <parent link="base_link"/>
     <child link="camera_pan_link"/>
-    <origin xyz="0.05 0.0 0.1" rpy="0 0 0"/>
+    <origin xyz="0.05 0.0 0.082" rpy="0 0 0"/>  <!-- the lens is 14.65 cm from the floor when it looks level -->
     <axis xyz="0 0 1"/>
     <limit lower="-0.5236" upper="0.5236" effort="10" velocity="1.0"/>
     <dynamics damping="0.1" friction="0.1"/>
   </joint>
 
-  <!-- Tilt Link (Y-axis rotation) -->
+  <!-- Tilt Link: a positive angle looks UP, as in /camera/tilt and /joint_states (hence the axis -Y) -->
   <link name="camera_tilt_link">
     <inertial>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -150,7 +150,7 @@
     <parent link="camera_pan_link"/>
     <child link="camera_tilt_link"/>
     <origin xyz="0.025 0.0 0.013" rpy="0 0 0"/>
-    <axis xyz="0 1 0"/>
+    <axis xyz="0 -1 0"/>
     <limit lower="-0.5236" upper="0.5236" effort="10" velocity="1.0"/>
     <dynamics damping="0.1" friction="0.1"/>
   </joint>
@@ -188,7 +188,7 @@
     <origin xyz="0 0 0.0275" rpy="0 0 0"/>  <!-- 6.5cm from floor (base_link is at wheel_radius=3.75cm) -->
   </joint>
 
-  <!-- ========== REAR WHEELS (Passive) ========== -->
+  <!-- ========== REAR WHEELS (Drive) ========== -->
   <xacro:rear_wheel prefix="rear_left" y_offset="${track_width/2}" 
                     wheel_radius="${wheel_radius}" wheel_width="${wheel_width}"
                     rpy_yaw="${pi}"

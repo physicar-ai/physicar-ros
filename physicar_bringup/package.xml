@@ -5,10 +5,10 @@
   <version>0.1.0</version>
   <description>
     Bringup and hardware drivers for PhysiCar robot platform.
-    - Yahboom ROS Robot Expansion Board (STM32F103RCT6 + MPU9250 IMU)
-    - RPLidar C1 (via physicar_lidar)
-    - Raspberry Pi Camera Module 3 Night Vision
-    - 4x PWM Servos (Pan-Tilt + Steering + Throttle)
+    - Expansion board (power, IMU, battery voltage, camera servos)
+    - 360° LiDAR (via physicar_lidar)
+    - Night-vision camera (480x360, 15 fps)
+    - Motor and steering signals
   </description>
 
   <maintainer email="dev@physicar.ai">AICASTLE</maintainer>
@@ -43,7 +43,6 @@
   <!-- Hardware Drivers -->
   <exec_depend>physicar_lidar</exec_depend>
   <exec_depend>physicar_laser_odom</exec_depend>
-  <exec_depend>robot_localization</exec_depend>
 
   <!-- Agent -->
 

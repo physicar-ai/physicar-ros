@@ -13,8 +13,13 @@ Environment=PYTHONPYCACHEPREFIX=/opt/physicar/pycache
 StandardOutput=append:/opt/physicar/userdata/physicar.log
 StandardError=append:/opt/physicar/userdata/physicar.log
 ExecStartPre=/bin/bash -c '> /opt/physicar/userdata/physicar.log'
+# Power lost while an update was writing its files can leave these two empty or full of zeros; then nothing would ever start again.
+ExecStartPre=-/bin/bash -c 'cd /opt/physicar/src/physicar-ros && for f in updater.sh deploy/real/physicar.sh; do [ "$$(head -c 2 $$f)" = "#!" ] || { git show HEAD:$$f > $$f && chmod 755 $$f; }; done'
 ExecStart=/opt/physicar/src/physicar-ros/deploy/real/physicar.sh
 RemainAfterExit=yes
+# However the robot programs ended (also by SIGKILL after TimeoutStopSec): throttle off, and when the
+# computer goes down no pulse may be running when the chip is reset, or the wheels can jump.
+ExecStopPost=/bin/bash /opt/physicar/src/physicar-ros/deploy/real/usr/local/bin/physicar-pulses-off.sh
 TimeoutStartSec=0
 TimeoutStopSec=3
 # The robot's memory is never taken for others (no reclaim, no swap of its pages) up to its own size

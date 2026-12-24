@@ -141,14 +141,11 @@ private:
 
     if (prev < 1.0 || sec >= prev) return;
 
-    // A backward /clock jump (world start) makes every TF listener drop its buffer
-    // (tf2: "Detected jump back in time. Clearing TF buffer."), including the static
-    // base_footprint->imu_link transform that robot_state_publisher sends only once.
-    // An EKF that survives the jump can then never transform /imu again and keeps
-    // integrating a phantom yaw rate (2026-10-18: second world start 10 s after the
-    // first, inside the cooldown, left /odom at 0.23 rad/s while standing still).
-    // So the jump path ignores the startup grace and the stale-topic cooldown; the
-    // 1 s guard only folds the jitter of one restart into a single kill.
+    // A backward /clock jump is a world start: the car stands somewhere else, and every
+    // TF listener drops its buffer (tf2: "Detected jump back in time. Clearing TF
+    // buffer."), including the static transforms that robot_state_publisher sends only
+    // once. So the odometry starts afresh, whatever the startup grace and the stale-topic
+    // cooldown say; the 1 s guard only folds the jitter of one restart into a single kill.
     auto now = Clock::now();
 
     RCLCPP_WARN(get_logger(),

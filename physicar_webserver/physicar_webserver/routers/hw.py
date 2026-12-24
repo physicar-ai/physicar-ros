@@ -38,7 +38,7 @@ router = APIRouter(tags=["hw"])
 
 @router.post("/odom/reset")
 async def odom_reset():
-    """Zero the odometry now (laser odometry + EKF → (0, 0, 0) in `odom`). The simulator calls
+    """Zero the odometry now ((0, 0, 0) in `odom`). The simulator calls
     this after every vehicle teleport (pose API, Reset); the next /odom reflects it within one
     scan period (~0.1 s)."""
     bridge = get_ros_bridge()
@@ -229,7 +229,7 @@ async def get_battery(
     stream: Optional[bool] = Query(None, description="Enable SSE streaming"),
 ):
     """
-    Get battery state (voltage, percentage, charging).
+    Get battery state (voltage, percentage; charging is not measured and is always false).
     
     Use ?stream=true for continuous updates.
     """
@@ -258,7 +258,7 @@ async def get_imu(
     stream: Optional[bool] = Query(None, description="Enable SSE streaming"),
 ):
     """
-    Get IMU data (acceleration, gyro, orientation).
+    Get IMU data (acceleration, gyro; orientation is not provided and reads all-zero).
     
     Use ?stream=true for continuous updates.
     """
@@ -428,7 +428,7 @@ async def get_lidar(
     
     Use ?stream=true for continuous updates.
     
-    Orientation: 0°=front, +90°=left, -90°=right, ±180°=rear
+    Orientation: 0°=front, +90°=left, -90°=right, 180°=rear
     """
     sm = get_state_manager()
     
@@ -662,7 +662,7 @@ async def set_pan(request: PanRequest):
     
     Publishes directly to /camera/pan topic.
     
-    - Range: typically -π/2 to +π/2 radians
+    - Range: -π/6 to +π/6 radians (±30°); more is cut off
     - 0 = center
     - Positive = left
     - Negative = right

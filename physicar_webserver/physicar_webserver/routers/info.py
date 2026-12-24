@@ -62,12 +62,11 @@ ROBOT_INFO = {
     "generation": _gen_num,
     "version": "1.0.0",
     "hardware": {
-        "board": "Yahboom Robot Expansion Board",
-        "mcu": "STM32",
+        "board": "Expansion board (power, IMU, battery voltage, camera servos)",
         "sbc": "Raspberry Pi 5",
-        "lidar": "RPLidar C1",
-        "camera": "Raspberry Pi Camera Module 3",
-        "imu": "MPU6050",
+        "lidar": "360° LiDAR, 0.15-16 m, 10 Hz",
+        "camera": "Night-vision camera, 480x360, 15 fps",
+        "imu": "9-axis IMU",
     },
     "software": {
         "ros_distro": "lyrical",
@@ -86,7 +85,6 @@ ROBOT_INFO = {
         "info": "/info",
         "kiosk": "/kiosk",
         "app": "/app",
-        "ros": "/ros/*",
         "docs": "/docs",
     },
 }

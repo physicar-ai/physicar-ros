@@ -91,6 +91,7 @@ const RobotWatcher = (() => {
   const TIMEOUT = 4000;
   let fails = 0;
   let overlay = null;
+  let restartAt = 0;   // when Restart was pressed on this page
   let timer = null;
   let parked = false;  // hidden-tab: poll suspended until visibilitychange
 
@@ -98,19 +99,24 @@ const RobotWatcher = (() => {
     if (overlay) return overlay;
     overlay = document.createElement('div');
     overlay.className = 'conn-lost-overlay';
-    overlay.innerHTML = '<div class="conn-lost"><div class="conn-spinner"></div><div class="conn-lost-title">Connection lost</div><div class="conn-lost-body">Reconnecting to robot&hellip;</div></div>';
+    overlay.innerHTML = '<div class="conn-lost"><div class="conn-spinner"></div><div class="conn-lost-title"></div><div class="conn-lost-body"></div></div>';
     document.body.appendChild(overlay);
     return overlay;
   }
 
-  function showOverlay() {
-    ensureOverlay().classList.add('show');
+  function showOverlay() {   // again with every failed ping
+    // After Restart the overlay says so; a robot that is still away two minutes later is a lost connection.
+    const restarting = Date.now() - restartAt < 120000, o = ensureOverlay();
+    o.querySelector('.conn-lost-title').textContent = restarting ? 'Restarting…' : 'Connection lost';
+    o.querySelector('.conn-lost-body').textContent = restarting ? '' : 'Reconnecting to robot…';
+    o.classList.add('show');
     try { if (typeof W.onDown === 'function') W.onDown(); } catch {}
     // Accelerate polling while down
     schedule(PERIOD_DOWN);
   }
 
   function hideOverlay() {
+    if (fails > FAIL_THRESHOLD) restartAt = 0;   // it was really away and is back: from now on a loss is a loss
     if (overlay) overlay.classList.remove('show');
     try { if (typeof W.onUp === 'function') W.onUp(); } catch {}
     // Back to normal polling
@@ -169,7 +175,8 @@ const RobotWatcher = (() => {
     }
   }
 
-  function forceDown() {
+  function forceDown() {   // Restart was pressed
+    restartAt = Date.now();
     fails = FAIL_THRESHOLD;
     showOverlay();
   }

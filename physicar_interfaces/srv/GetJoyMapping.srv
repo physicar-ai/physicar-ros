@@ -9,5 +9,5 @@
 # Response
 bool success
 string message
-string source            # 'file' (loaded from /opt/physicar/joy_mapping.json) or 'default' (yaml)
+string source            # 'file' (loaded from /opt/physicar/userdata/joy_mapping.json) or 'default' (yaml)
 string mapping_json      # Full mapping as JSON string

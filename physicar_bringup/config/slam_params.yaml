@@ -3,7 +3,7 @@
 #
 # Usage (host terminal):
 #   source /opt/ros/lyrical/setup.bash
-#   ros2 launch physicar_navigation slam_launch.py
+#   ros2 launch slam_toolbox online_async_launch.py slam_params_file:=<this file> use_sim_time:=true   # false on the real robot
 #
 # Save map:
 #   ros2 run nav2_map_server map_saver_cli -f ~/map
@@ -27,7 +27,7 @@ slam_toolbox:
     # -- Map --
     mode: mapping
     resolution: 0.05            # 5 cm/cell
-    max_laser_range: 16.0       # RPLidar C1 max range
+    max_laser_range: 16.0       # how far the LiDAR measures (m)
     minimum_time_interval: 0.5
     transform_publish_period: 0.02
     map_update_interval: 3.0

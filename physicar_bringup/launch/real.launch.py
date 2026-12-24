@@ -21,9 +21,13 @@ from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
     ExecuteProcess,
+    GroupAction,
+    OpaqueFunction,
+    RegisterEventHandler,
     TimerAction,
 )
 from launch.conditions import IfCondition
+from launch.event_handlers import OnProcessExit, OnProcessIO
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
@@ -117,6 +121,15 @@ def generate_launch_description():
         respawn=True,
         respawn_delay=2.0,
     )
+    # A driver that is killed (kill -9, out of memory) leaves its last throttle on the PWM hardware:
+    # the wheels would turn until the respawned driver is up. Take it off the moment the driver is gone.
+    pulses_off = ('/opt/physicar/src/physicar-ros/deploy/real/usr/local/bin/'
+                  'physicar-pulses-off.sh')
+    driver_gone = RegisterEventHandler(OnProcessExit(
+        target_action=physicar_driver,
+        on_exit=lambda event, context: [
+            ExecuteProcess(cmd=['/bin/bash', pulses_off], name='pulses_off', output='log')],
+    ))
 
     # RPLidar C1 Driver (physicar_lidar, vendored from slamtec rplidar_ros)
     # C1 support requires SDK version > 2.1.4
@@ -149,7 +162,7 @@ def generate_launch_description():
     )
 
     # Camera Driver (Raspberry Pi Camera via physicar_camera/libcamera)
-    # Compressed output is handled by undistort_node, so remapping is removed
+    # The camera node corrects, resizes and compresses the picture itself
     #
     # Tuning file: the sensor is a NoIR OV5647 (no IR-cut filter). libcamera
     # cannot tell and would load the IR-cut tuning, whose AWB is pinned to a
@@ -185,7 +198,7 @@ def generate_launch_description():
     # physicar_camera publishes /camera/image_raw/compressed automatically (image_transport standard)
 
     # Laser Odometry → /odom/laser (raw, no TF)
-    # Point-to-Line ICP scan matching. EKF fuses with IMU → /odom + TF.
+    # Point-to-Line ICP scan matching, helped by the gyro (/imu).
     laser_odom = Node(
         package='physicar_laser_odom',
         executable='laser_odom_node',
@@ -206,15 +219,13 @@ def generate_launch_description():
         respawn_delay=2.0,
     )
 
-    # EKF: fuses laser odom (/odom/laser) + IMU (/imu) → /odom + TF
-    ekf_config = os.path.join(pkg_bringup, 'config', 'ekf_params.yaml')
-    ekf_node = Node(
-        package='robot_localization',
-        executable='ekf_node',
+    # /odom + TF: carries the last scan's pose on to the present moment with its speed and the gyro (/imu).
+    # The node keeps the name it had when robot_localization's ekf_node did this.
+    odom_node = Node(
+        package='physicar_laser_odom',
+        executable='odom_node',
         name='ekf_filter_node',
         output='log',
-        parameters=[ekf_config],
-        remappings=[('odometry/filtered', '/odom')],
         condition=IfCondition(use_lidar),
         respawn=True,
         respawn_delay=2.0,
@@ -248,35 +259,45 @@ def generate_launch_description():
     )
 
     # Gamepad teleop — translates /joy into /speed, /steering, /camera/{pan,tilt}
-    teleop_node = TimerAction(
-        period=16.0,
-        actions=[
-            Node(
-                package='physicar_teleop',
-                executable='joy_teleop_node',
-                name='physicar_joy_teleop',
-                output='screen',
-                parameters=[teleop_config],
-                respawn=True,
-                respawn_delay=2.0,
-            )
-        ]
+    teleop_node = Node(
+        package='physicar_teleop',
+        executable='joy_teleop_node',
+        name='physicar_joy_teleop',
+        output='screen',
+        parameters=[teleop_config],
+        respawn=True,
+        respawn_delay=2.0,
     )
 
-    # WebServer Node (REST API)
-    webserver_node = TimerAction(
-        period=18.0,
-        actions=[
-            Node(
-                package='physicar_webserver',
-                executable='webserver_node.py',
-                name='webserver',
-                output='screen',
-                respawn=True,
-                respawn_delay=2.0,
-            )
-        ]
+    # WebServer Node (REST API). The rear screen and the startup script take its
+    # answer for "the robot is ready", so it starts when the driver says that the
+    # motor controller is ready (it takes no command before) — or after 18 s,
+    # should that line never come.
+    webserver = Node(
+        package='physicar_webserver',
+        executable='webserver_node.py',
+        name='webserver',
+        output='screen',
+        respawn=True,
+        respawn_delay=2.0,
     )
+    webserver_started = []
+
+    def start_webserver(context):
+        if webserver_started:
+            return []
+        webserver_started.append(True)
+        return [webserver]
+
+    def driver_says(event):
+        if b'ESC initialization complete' in event.text:
+            return [OpaqueFunction(function=start_webserver)]
+
+    webserver_node = GroupAction(scoped=False, actions=[
+        RegisterEventHandler(OnProcessIO(
+            target_action=physicar_driver, on_stdout=driver_says, on_stderr=driver_says)),
+        TimerAction(period=18.0, actions=[OpaqueFunction(function=start_webserver)]),
+    ])
 
     # Topic Watchdog (restart trigger)
     # On stale sensor topic, SIGTERM the responsible node → respawn=True restarts it.
@@ -313,9 +334,7 @@ def generate_launch_description():
 
     # Play intro sound — mpv straight to ALSA (the audio system itself is a
     # webserver subsystem now; the boot jingle doesn't need to wait for it).
-    # Skip in DEV mode to avoid annoying sound during development.
     intro_sound = os.path.join(sounds_dir, 'intro.mp3')
-    is_dev = os.environ.get('DEV', '').lower() == 'true'
     play_intro = TimerAction(
         period=20.0,
         actions=[
@@ -337,6 +356,7 @@ def generate_launch_description():
         declare_serial_port,
         # System setup (plain scripts — always present in share/)
         setup_audio,
+        driver_gone,
     ]
     for pkg, exe, action, label in [
         ('robot_state_publisher', 'robot_state_publisher',
@@ -344,13 +364,10 @@ def generate_launch_description():
         ('physicar_bringup', 'physicar_driver_node',
          physicar_driver, 'physicar_driver'),
         ('physicar_lidar', 'rplidar_node', rplidar_driver, 'rplidar'),
-        ('physicar_bringup', 'scan_filter_node',
-         TimerAction(period=6.0, actions=[scan_filter]), 'scan_filter'),
+        ('physicar_bringup', 'scan_filter_node', scan_filter, 'scan_filter'),
         ('physicar_camera', 'camera_node', camera_driver, 'camera'),
-        ('physicar_laser_odom', 'laser_odom_node',
-         TimerAction(period=11.0, actions=[laser_odom]), 'laser_odom'),
-        ('robot_localization', 'ekf_node',
-         TimerAction(period=16.0, actions=[ekf_node]), 'ekf_node'),
+        ('physicar_laser_odom', 'laser_odom_node', laser_odom, 'laser_odom'),
+        ('physicar_laser_odom', 'odom_node', odom_node, 'odom'),
         ('joy', 'joy_node', joy_node, 'joy'),
         ('physicar_teleop', 'joy_teleop_node', teleop_node, 'teleop'),
         ('physicar_webserver', 'webserver_node.py', webserver_node, 'webserver'),
@@ -363,18 +380,6 @@ def generate_launch_description():
             print(f"[real.launch] SKIPPING {label}: executable '{exe}' not "
                   f"found in package '{pkg}' — run colcon build to restore it",
                   file=sys.stderr)
-    # EKF activator — robot_localization 3.11 made ekf_node a lifecycle node that publishes nothing
-    # until it is configured and activated (scripts/ekf_activate.py). A plain process like the tools
-    # server; with an older robot_localization it has nothing to do.
-    ekf_activate_py = '/opt/physicar/src/physicar-ros/physicar_bringup/scripts/ekf_activate.py'
-    if os.path.isfile(ekf_activate_py):
-        actions.append(ExecuteProcess(
-            cmd=['/usr/bin/python3', ekf_activate_py],
-            name='ekf_activator',
-            output='log',
-            respawn=True,
-            respawn_delay=2.0,
-        ))
     # AI chat tool-call server (FastAPI :9004) — a plain process, not a ROS
     # node. respawn makes it effectively immortal: /reload exits on purpose
     # and crashes both come back with a fresh interpreter within a second.

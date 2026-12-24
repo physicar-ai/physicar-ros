@@ -19,7 +19,7 @@ The ROS 2 Lyrical stack for **PhysiCar AI**, a Physical AI education platform.
 | Computer | Raspberry Pi 5 (8 GB) |
 | LiDAR | 360°, 0.15–16 m, 10 Hz |
 | IMU | 9-axis (accelerometer + gyroscope + magnetometer), 50 Hz |
-| Camera | 480×360, 15 fps, MF, FOV 100°, Night Vision |
+| Camera | 480×360, 15 fps, MF, FOV about 93° × 73°, Night Vision |
 | Camera Pan | ±30° |
 | Camera Tilt | ±30° |
 | Battery | 2S Lithium 7.4 V |
@@ -47,22 +47,22 @@ Configured via the `.env` file (`/opt/physicar/userdata/.env`).
 
 | Name | Kind | Type | Description |
 |------|------|------|-------------|
-| `/camera/image_raw` | topic | [`Image`](https://docs.ros2.org/latest/api/sensor_msgs/msg/Image.html) | Camera image (RGB, undistorted 480×360) |
-| `/battery_state` | topic | [`BatteryState`](https://docs.ros2.org/latest/api/sensor_msgs/msg/BatteryState.html) | Battery state (1 Hz) |
-| `/imu` | topic | [`Imu`](https://docs.ros2.org/latest/api/sensor_msgs/msg/Imu.html) | IMU (50 Hz) — orientation not provided (`orientation_covariance[0] = -1`) |
-| `/odom` | topic | [`Odometry`](https://docs.ros2.org/latest/api/nav_msgs/msg/Odometry.html) | Odometry |
-| `/scan` | topic | [`LaserScan`](https://docs.ros2.org/latest/api/sensor_msgs/msg/LaserScan.html) | LiDAR scan (raw) |
-| `/scan_filtered` | topic | [`LaserScan`](https://docs.ros2.org/latest/api/sensor_msgs/msg/LaserScan.html) | LiDAR scan (filtered) |
+| `/camera/image_raw` | topic | [`Image`](https://docs.ros.org/en/lyrical/p/sensor_msgs/msg/Image.html) | Camera image (RGB, undistorted 480×360) |
+| `/battery_state` | topic | [`BatteryState`](https://docs.ros.org/en/lyrical/p/sensor_msgs/msg/BatteryState.html) | Battery state (1 Hz) |
+| `/imu` | topic | [`Imu`](https://docs.ros.org/en/lyrical/p/sensor_msgs/msg/Imu.html) | IMU (50 Hz) — orientation not provided (all zero) |
+| `/odom` | topic | [`Odometry`](https://docs.ros.org/en/lyrical/p/nav_msgs/msg/Odometry.html) | Odometry |
+| `/scan` | topic | [`LaserScan`](https://docs.ros.org/en/lyrical/p/sensor_msgs/msg/LaserScan.html) | LiDAR scan (raw) |
+| `/scan_filtered` | topic | [`LaserScan`](https://docs.ros.org/en/lyrical/p/sensor_msgs/msg/LaserScan.html) | LiDAR scan (filtered) |
 
 ### Control
 
 | Name | Kind | Type | Description |
 |------|------|------|-------------|
-| `/cmd_vel` | topic | [`Twist`](https://docs.ros2.org/latest/api/geometry_msgs/msg/Twist.html) | Velocity + steering (Ackermann conversion) |
-| `/speed` | topic | [`Float64`](https://docs.ros2.org/latest/api/std_msgs/msg/Float64.html) | Speed (m/s) — commands expire after the driver's `cmd_timeout` (default 1 s, `0` disables) without renewal; publish periodically for sustained driving |
-| `/steering` | topic | [`Float64`](https://docs.ros2.org/latest/api/std_msgs/msg/Float64.html) | Steering angle (rad) |
-| `/camera/pan` | topic | [`Float64`](https://docs.ros2.org/latest/api/std_msgs/msg/Float64.html) | Camera pan (rad) |
-| `/camera/tilt` | topic | [`Float64`](https://docs.ros2.org/latest/api/std_msgs/msg/Float64.html) | Camera tilt (rad) |
+| `/cmd_vel` | topic | [`Twist`](https://docs.ros.org/en/lyrical/p/geometry_msgs/msg/Twist.html) | Velocity + steering (Ackermann conversion) |
+| `/speed` | topic | [`Float64`](https://docs.ros.org/en/lyrical/p/std_msgs/msg/Float64.html) | Speed (m/s) — commands expire after the driver's `cmd_timeout` (default 1 s, `0` disables) without renewal; publish periodically for sustained driving |
+| `/steering` | topic | [`Float64`](https://docs.ros.org/en/lyrical/p/std_msgs/msg/Float64.html) | Steering angle (rad) |
+| `/camera/pan` | topic | [`Float64`](https://docs.ros.org/en/lyrical/p/std_msgs/msg/Float64.html) | Camera pan (rad) |
+| `/camera/tilt` | topic | [`Float64`](https://docs.ros.org/en/lyrical/p/std_msgs/msg/Float64.html) | Camera tilt (rad) |
 
 A value that is not a finite number (NaN, ±inf) is not a command: on `/speed` and `/cmd_vel` it stops the car, on `/steering`, `/camera/pan` and `/camera/tilt` it is ignored.
 
@@ -82,7 +82,7 @@ Query endpoints support real-time streaming via `?stream=true` (camera uses MJPE
 | `GET` | `/speed` | Speed (m/s) |
 | `GET` | `/steering` | Steering angle (rad) |
 | `GET` | `/odom` | Odometry |
-| `POST` | `/odom/reset` | Zero the odometry now (laser odometry + EKF → (0, 0, 0)); the simulator calls it after every vehicle teleport (pose API, Reset) |
+| `POST` | `/odom/reset` | Zero the odometry now (→ (0, 0, 0)); the simulator calls it after every vehicle teleport (pose API, Reset) |
 | `GET` | `/battery` | Battery state |
 | `GET` | `/imu` | IMU — acceleration + gyro (6-axis; `orientation` is not provided and reads all-zero) |
 | `GET` | `/lidar` | LiDAR scan |
@@ -111,12 +111,12 @@ Command-based playback on the robot speaker (played in the browser viewer in SIM
 | `POST` | `/audio/stop` | Stop by `id`, or everything with `{"all": true}` |
 | `GET` | `/audio/volume` | Master volume (`{"master": 0–1}`, every sound × master, kept across reboots) |
 | `POST` | `/audio/volume` | Change volume of a playing item (`id`, `volume` 0–1); without `id` = the master volume |
-| `WS` | `/audio/stream` | Realtime PCM16 playback stream (`?sample_rate=24000&channels=1&volume=1.0`), e.g. OpenAI Realtime API voice output. Binary frames = raw PCM16; close = stop |
+| `WS` | `/audio/stream` | Realtime PCM16 playback stream (`?sample_rate=24000&channels=1&volume=1.0`), e.g. OpenAI Realtime API voice output. Binary frames = raw PCM16; close it after the sound has ended (closed earlier, the simulator cuts off the rest at once, the real robot plays it to the end) |
 
 ## MyApp
 
 - Your own robot web app. Launch an app on port **5000** and it becomes accessible at `/myapp/`.
-- While a Racing course runs, it takes port 5000 for its live view: whatever listens there is ended, and nothing brings it back when the course ends. The startup script is not touched.
+- A driving or object detection tutorial takes port 5000 for its live view while it runs: whatever listens there is ended, and nothing brings it back when the tutorial ends. The startup script is not touched.
 - Path rules
     - nginx strips `/myapp` from `/myapp/` requests and forwards them to the app (5000). So the app only needs to be written relative to its own root (`/`).
     - Write HTML links, static resources, redirects, and `fetch` as **relative paths**. Absolute paths (`/...`) point outside `/myapp/` and will break.
@@ -126,17 +126,17 @@ Command-based playback on the robot speaker (played in the browser viewer in SIM
     ```
     Its output goes to `/opt/physicar/userdata/startup.log` (truncated on every start). When it ends it is not run again, whatever the exit code; to run it again: `sudo systemctl restart physicar-startup` (sim: `supervisorctl -s unix:///tmp/supervisor.sock restart startup`) or reboot. The PhysiCar panel's System tab opens the script (Edit) and its log (Log).
 
-## Racing
+## Tutorials
 
-- Guided driving courses in the PhysiCar panel's **Tutorials** tab (picker): **Line Following** (follow the line by color rules) and **Image Classification** (label photos → train → drive).
-- **The courses are files in the student's workspace**, installed and kept by the PhysiCar panel (read-only in the editor, restored if changed): `~/physicar_ws/tutorials/line-following/line_following.py` + `settings.json` + `myapp.html` (the page the course shows in the MYAPP tab while it runs), `tutorials/image-classification/train.py`, `tutorials/image-classification/inference.py` + `settings.json` + `myapp.html`, `tutorials/image-classification/data/{left,straight,right}/` (labeled photos), `tutorials/image-classification/models/<id>.onnx`. There is no racing API in this webserver: the scripts use the Web API below (`/camera`, `/speed`, `/steering`, `/camera/pan`, `/camera/tilt`).
-- **Running** = a terminal: `python3 ~/physicar_ws/tutorials/line-following/line_following.py`, `python3 ~/physicar_ws/tutorials/image-classification/train.py`, `python3 ~/physicar_ws/tutorials/image-classification/inference.py` (the panel's ▶ button types exactly this; Ctrl+C or the panel's Stop ends it). One of them runs at a time — a starting `line_following.py`, Image Classification `inference.py` or Object Detection `inference.py` ends whatever listens on port 5000 (another of them, or the user's own app) and takes the port for its live view (the MYAPP slot); what it ended is not started again. A training may run alongside a drive.
-- **Settings apply live**: each script re-reads its `settings.json` when the file changes (the panel's settings edit that file).
-- **Models**: `train.py` trains a new model from scratch every run and saves `tutorials/image-classification/models/<id>.onnx` (id = 8 hex of the file's hash); `inference.py` drives with the newest, or the one named in `settings.json` (`model`), and follows a change of that key while driving.
+- Guided courses in the PhysiCar panel's **Tutorials** tab: **Line Following** (follow the line by color rules), **Image Classification** (label photos → train → drive), **Object Detection** (mark objects in photos → train → find them in the camera picture), **MyApp** and **Navigation** (SLAM, Nav2).
+- **They are files in the student's workspace**, installed and kept by the PhysiCar panel (read-only in the editor, restored if changed): `~/physicar_ws/tutorials/{line-following,image-classification,object-detection,myapp,navigation}/` — the scripts, their `settings.json`, `myapp.html` (the page a tutorial shows in the MY APP panel while it runs), the student's photos (`data/`) and trained models (`models/<id>.onnx`). This webserver has no API of its own for them: the scripts use the Web API above (`/camera`, `/speed`, `/steering`, `/camera/pan`, `/camera/tilt`).
+- **Running** = a terminal, e.g. `python3 ~/physicar_ws/tutorials/line-following/line_following.py` (the panel's ▶ button types exactly this; Ctrl+C or the panel's Stop ends it). One of `line_following.py` and the two `inference.py` runs at a time — a starting one ends whatever listens on port 5000 (another of them, or the user's own app); what it ended is not started again. A training (`train.py`) may run alongside.
+- **Settings apply live**: a running script follows its `settings.json` (the panel's settings edit that file).
+- **Models**: every `train.py` run trains a new model and saves it as `models/<id>.onnx` (id = 8 hex of the file's hash); `inference.py` uses the newest, or the one named in `settings.json` (`model`), and follows a change of that key while it runs.
 
 ## Tool Server (`physicar_tools`)
 
-FastAPI service (`physicar_tools/tools_server.py`, loopback `127.0.0.1:9004`) serving the AI chat's Python tools: the bundled `robot.py` (Web API mirror) and `utils.py`, plus the student's `~/physicar_ws/agent/tools.py` (custom tools — installed by the PhysiCar panel). Launched by the bringup launch files with `respawn=True` — a crash or an intentional `/reload` comes back within a second, and a broken custom script never takes the server down (the last working module keeps serving while the import error is reported). Reachable from this machine only (nginx `/physicar-ext/` is loopback-only; code-server's port proxy is refused for ports 8000 and 9004); like the Web API it refuses a request whose `Origin` names another site.
+FastAPI service (`physicar_tools/tools_server.py`, loopback `127.0.0.1:9004`) serving the AI chat's Python tools: the bundled `robot.py` (Web API mirror) and `utils.py`, plus the student's `~/physicar_ws/agent/tools.py` (custom tools — installed by the PhysiCar panel). Launched by the bringup launch files with `respawn=True` — a crash or an intentional `/reload` comes back within a second, and a saved change of `tools.py`, or of a file under `~/physicar_ws` it imports, applies at the next call; a broken custom script never takes the server down (the last working module keeps serving while the import error is reported). Reachable from this machine only (nginx `/physicar-ext/` is loopback-only; code-server's port proxy is refused for ports 8000 and 9004); like the Web API it refuses a request whose `Origin` names another site.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -160,7 +160,7 @@ Built-in tools (`robot.py` → `robot_*`, `utils.py` → `utils_*`; the docstrin
 | `robot_speed`, `robot_steering`, `robot_camera_pan`, `robot_camera_tilt` | Read without `value`, set with it — radians, m/s, the endpoint's contract (`robot_speed` with `duration` blocks until the drive ends; with `wait=false` it returns at once and the robot keeps driving — a later `wait=false` call without `duration` changes the speed and keeps the end, `notify=true` wakes the chat when the drive ends by itself) |
 | `robot_audio_play`, `robot_audio_stop`, `robot_audio_volume`, `robot_audio` | `/audio/play`, `/audio/stop`, `/audio/volume` (an item with `id`, the master without), `/audio` |
 | `robot_info` | `GET /info` plus the checkout's `VERSION` file — mode, generation (number + key), robot software version, the hardware's part kinds (no brand or model names), software/physical summary, serial |
-| `robot_odom_reset` | `POST /odom/reset` — zero the odometry (laser odometry + EKF) after the real robot was lifted and set down somewhere else, or to make the current spot the origin (the simulator does it by itself after a teleport) |
+| `robot_odom_reset` | `POST /odom/reset` — zero the odometry after the real robot was lifted and set down somewhere else, or to make the current spot the origin (the simulator does it by itself after a teleport) |
 | `robot_restart` | `POST /api/restart` behind `confirm=true` (without it: what it would do) — restarts the robot software; running programs lose the robot, the tool server restarts with it |
 | `utils_sleep`, `utils_music_search`, `utils_wake_reserve`, `utils_wake_status`, `utils_wake_cancel` | Timed sequences, iTunes previews, wake tickets (reserve / state / withdraw) |
 

@@ -90,10 +90,10 @@
         .wifi-popup {
             background: #1a1a2e; border: 1px solid rgba(255,255,255,0.2);
             border-radius: 16px; padding: 16px; width: 620px;
-            height: 400px; max-height: calc(100vh - 24px);
-            display: flex; flex-direction: column;
+            height: 456px; max-height: calc(100vh - 24px);
+            display: flex; flex-direction: column; position: relative;
         }
-        .wifi-popup-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+        .wifi-popup-header { display: flex; justify-content: space-between; align-items: center; min-height: 44px; margin-bottom: 8px; }
         .wifi-popup-header h3 { color: #b388ff; font-size: 1.1rem; }
         .wifi-popup-close {
             width: 36px; height: 36px; border-radius: 8px; border: none;
@@ -105,9 +105,19 @@
             text-decoration: underline; cursor: pointer;
             padding: 6px 4px;
         }
-        .wifi-popup-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+        /* Six rows are a page (listPages in kiosk.js): this screen never scrolls */
+        .wifi-popup-list { flex: 1; overflow: hidden; display: flex; flex-direction: column; gap: 6px; }
+        .list-pages { display: flex; align-items: center; gap: 10px; margin: 0 28px 0 auto; font-size: 1.25rem; color: #ccc; }
+        .list-pages[hidden] { display: none; }
+        .list-pages span { width: 72px; text-align: center; }
+        .list-pages button {
+            width: 64px; height: 44px; border-radius: 10px; border: 1px solid #b388ff;
+            background: rgba(179,136,255,0.18); color: #b388ff; font-size: 1.8rem; line-height: 1; cursor: pointer;
+        }
+        .list-pages button:active { background: rgba(179,136,255,0.4); }
+        .list-pages button:disabled { opacity: 0.3; }
         .wifi-popup-item {
-            display: flex; align-items: center; padding: 12px 14px;
+            display: flex; align-items: center; height: 56px; padding: 0 14px;
             background: rgba(255,255,255,0.05); border-radius: 10px;
             cursor: pointer; transition: background 0.15s; border: 1px solid transparent;
             gap: 6px;
@@ -128,9 +138,11 @@
             flex: 1;
             min-width: 0;          /* allow flex shrink below intrinsic width */
             font-size: 1.3rem;
+            line-height: 1.2;      /* two lines of a long name fit into a row */
             overflow-wrap: anywhere; /* wrap long SSIDs (incl. no-space ones) */
             word-break: break-word;
         }
+        .wifi-popup-item.gone, .bt-item.gone { opacity: 0.4; }
         .wifi-popup-item .connected-icon { color: #00ff88; margin-right: 8px; }
         .wifi-popup-item .signal-bars { display: flex; align-items: flex-end; gap: 2px; height: 18px; }
         .wifi-popup-item .signal-bars span { width: 4px; background: #b388ff; border-radius: 1px; }
@@ -152,6 +164,19 @@
         /* Hide the old ::after-based "saved" pill (replaced by .wifi-popup-saved-label) */
         .wifi-popup-item.saved .ssid::after { content: none; }
         .wifi-popup-scanning { color: #888; padding: 30px; text-align: center; }
+        /* With networks on the list it stands beside the title: no height, no row moves */
+        .wifi-popup-item + .wifi-popup-scanning { position: absolute; top: 28px; left: 170px; padding: 0; }
+        .wifi-popup-scanning:empty { display: none; }
+
+        /* Small buttons also take a finger that comes down a little beside them:
+           22-36px are 3-4mm on this screen. They look as before. */
+        .btn-refresh, .wifi-popup-close, .wifi-popup-forget, .connect-info-eye, #bt-rescan, .bt-act { position: relative; }
+        .btn-refresh::before, .wifi-popup-close::before, .wifi-popup-forget::before,
+        .connect-info-eye::before, #bt-rescan::before, .bt-act::before,
+        #settab-joystick .cal-switch::before { content: ''; position: absolute; inset: -14px -14px -14px -6px; }
+        .btn-refresh::before { inset: -14px; }
+        #bt-rescan::before { inset: -14px 0 -14px -24px; }
+        .bt-act::before { inset: -6px -4px; }
 
         /* Battery Status */
         .battery-status {
@@ -434,7 +459,7 @@
         /* Disconnected pane (WiFi Connect CTA, Ethernet disabled msg) */
         .net-empty-state {
             display: flex; flex-direction: column; align-items: center; justify-content: center;
-            gap: 16px; padding: 40px 16px; text-align: center;
+            gap: 16px; padding: 28px 16px; text-align: center;
         }
         .net-empty-msg { color: #fff; font-size: 1.25rem; font-weight: 500; }
         .net-empty-hint { color: #888; font-size: 1rem; }
@@ -480,7 +505,8 @@
             border-radius: 8px; color: #fff; letter-spacing: 2px;
         }
         .password-input:focus { outline: none; border-color: #b388ff; }
-        .identity-input-wrapper { display: flex; gap: 8px; margin-bottom: 8px; }
+        .password-input-wrapper .password-input { min-width: 0; }
+        .identity-input-wrapper { flex: 1; min-width: 0; display: flex; }   /* beside the password: a row more does not fit the screen */
         .identity-input-wrapper.hidden { display: none; }
         .btn-show-pw {
             padding: 12px 16px; background: rgba(255,255,255,0.1);
@@ -503,6 +529,10 @@
         .status-msg.info { display: block; background: rgba(179,136,255,0.1); border: 1px solid #b388ff; color: #b388ff; }
         .status-msg.ok { display: block; background: rgba(34,197,94,0.15); border: 1px solid #22c55e; color: #22c55e; }
         
+        /* In the two keyboard windows the message has its place left of the
+           buttons: above the field it pushed the keys away under the finger. */
+        .modal-actions .status-msg { flex: 1; align-self: center; margin: 0; max-height: 44px; overflow: hidden; }
+
         /* Toast */
         .toast {
             position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%);
@@ -524,8 +554,7 @@
         /* Connect spinner overlay (covers any modal during long ops) */
         .connect-spinner-overlay {
             position: fixed; inset: 0;
-            background: rgba(15,15,30,0.85);
-            backdrop-filter: blur(2px);
+            background: rgba(15,15,30,0.85);   /* no blur: this browser draws on the CPU, one core went into it */
             display: none; align-items: center; justify-content: center;
             z-index: 250; /* above .modal (z-index ~150) and toasts */
         }
@@ -535,7 +564,7 @@
             padding: 32px 48px; border-radius: 16px;
             background: #1a1a2e; border: 1px solid rgba(179,136,255,0.4);
             box-shadow: 0 8px 32px rgba(0,0,0,0.6);
-            min-width: 280px; max-width: 80vw;
+            width: 480px;   /* fixed: the line that comes after 8 s must not move anything */
         }
         .connect-spinner {
             width: 48px; height: 48px;
@@ -543,7 +572,7 @@
             border-top-color: #b388ff; border-radius: 50%;
             animation: spin 1s linear infinite;
         }
-        .connect-spinner-msg { font-size: 1.1rem; color: #fff; text-align: center; }
+        .connect-spinner-msg { font-size: 1.1rem; color: #fff; text-align: center; overflow-wrap: anywhere; }
         .connect-spinner-sub { font-size: 0.85rem; color: #888; text-align: center; min-height: 1.2em; }
         
         /* Custom Keyboard */
@@ -563,6 +592,7 @@
         .key.shift.locked { background: rgba(179,136,255,0.5); color: #b388ff; border: 2px solid #b388ff; }
         .key.space { flex: 1; max-width: 320px; }
         .key.bksp { min-width: 80px; }
+        .key.pressed { background: rgba(179,136,255,0.4); transition: none; }
         
         /* Calibration */
         .calibration-grid { display: flex; flex-direction: column; gap: 8px; }
@@ -688,15 +718,16 @@
 /* Bluetooth — connected-only row in main panel */
 .bt-item-readonly { grid-template-columns: 36px 1fr; }
 
-/* Connected list card (touchscreen) */
+/* Paired devices (touchscreen): five rows are a page */
 .bt-list-card {
   background: rgba(255,255,255,0.04);
   border: 1px solid rgba(255,255,255,0.1);
   border-radius: 12px;
   padding: 10px;
   height: 280px;
-  overflow-y: auto;
+  overflow: hidden;
 }
+.net-pane-actions .list-pages { margin: 0 auto 0 0; }
 .bt-list-card .bt-empty {
   display: flex; align-items: center; justify-content: center;
   height: 100%; color: rgba(255,255,255,0.5);
@@ -721,10 +752,16 @@
 #joy-map-modal  .modal-content,
 #joy-tune-modal .modal-content { width: 760px; height: 460px; max-height: 460px; display: flex; flex-direction: column; }
 #joy-live-modal .joy-live { flex: 1; min-height: 0; overflow: hidden; padding: 0; }
-#joy-live-modal .joy-live-cols { height: 100%; min-height: 0; }
+#joy-live-modal .joy-live-cols { height: 100%; min-height: 0; grid-template-columns: 280px 1fr; }
 #joy-live-modal .joy-live-col { min-height: 0; }
+/* This screen never scrolls: nine rows fit, more buttons (most pads have 11-17) go into a next column,
+   more axes make the rows lower. */
 #joy-live-modal .joy-axes,
-#joy-live-modal .joy-buttons { overflow-y: auto; min-height: 0; flex: 1; }
+#joy-live-modal .joy-buttons { flex: 1; min-height: 0; display: grid; grid-auto-rows: minmax(0, 35px); }
+#joy-live-modal .joy-buttons {
+    grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
+    grid-template-rows: repeat(9, minmax(0, 35px));
+}
 #joy-map-modal  .joy-map-list,
 #joy-tune-modal .joy-tune { flex: 1; overflow-y: auto; min-height: 0; }
 
@@ -879,7 +916,9 @@
     padding: 3px 9px; border-radius: 999px;
     pointer-events: none;
 }
-.st-sel-tr { position: absolute; top: 6px; right: 8px; display: flex; gap: 4px; z-index: 2; }
+/* The corner around the chip belongs to it (a finger that misses the chip would
+   open the big picture instead); the choices are as high as a finger needs. */
+.st-sel-tr { position: absolute; top: 0; right: 0; padding: 6px 8px 20px 24px; display: flex; gap: 4px; align-items: flex-start; z-index: 2; }
 .st-select {
     appearance: none; -webkit-appearance: none;
     background: rgba(10,10,15,0.55) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'><path d='M0 0l4 5 4-5z' fill='%239aa0b0'/></svg>") no-repeat right 7px center;
@@ -889,7 +928,7 @@
     padding: 3px 20px 3px 10px; line-height: 1.2;
 }
 .st-select:focus { outline: none; border-color: var(--accent); }
-.st-select option { background: #1a1a2e; color: #d5d8e0; }
+.st-select option { background: #1a1a2e; color: #d5d8e0; font-size: 26px; }
 
 /* Connection-lost overlay (core.js RobotWatcher) */
 .conn-lost-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.85); z-index: 5000; display: none; align-items: center; justify-content: center; padding: 1rem; }

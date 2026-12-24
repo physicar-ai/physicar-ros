@@ -83,7 +83,7 @@ function startLidarStream() {
   const c = $('p-lidar');
   if (c) c.style.display = lidarEnabled ? '' : 'none';
   if (!lidarEnabled || lidarES) return;
-  const step = 0.5;   // full resolution — range only changes the display scale
+  const step = $('lidar-step')?.value || 0.5;   // the choice is on the rear screen only, app.physicar shows every point
   console.log('[SSE] Lidar: connecting, step=' + step);
   lidarES = new EventSource('/lidar?stream=true&step=' + step);
   lidarES.onopen = () => { _lidarRetry = _RETRY_MIN; console.log('[SSE] Lidar: connected'); };
@@ -104,6 +104,11 @@ function startLidarStream() {
     _lidarRetry = Math.min(_lidarRetry * 2, _RETRY_MAX);
     RobotWatcher.kick();
   };
+}
+function changeLidarStep() {
+  localStorage.setItem('lidar-step', $('lidar-step').value);
+  if (lidarES) { lidarES.close(); lidarES = null; _lidarCount = 0; }
+  startLidarStream();
 }
 function changeLidarRange() {
   localStorage.setItem('lidar-range', $('lidar-range').value);

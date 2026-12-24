@@ -201,17 +201,15 @@
 #joy-live-modal .joy-axis,
 #joy-live-modal .joy-btn {
     box-sizing: border-box;
-    height: 35px;
-    flex: 0 0 35px;        /* prevent shrink when row count overflows the column */
-    padding: 0 12px;
+    padding: 0 8px;
     font-size: 0.95rem;
-    gap: 10px;
+    gap: 8px;
     line-height: 1.4;
 }
 #joy-live-modal .joy-axis-idx,
-#joy-live-modal .joy-btn-idx { width: 32px; font-size: 0.95rem; }
+#joy-live-modal .joy-btn-idx { width: 20px; font-size: 0.95rem; }
 #joy-live-modal .joy-role,
-#joy-live-modal .joy-btn-role { font-size: 1rem; width: 150px; }
+#joy-live-modal .joy-btn-role { font-size: 0.9rem; width: 90px; }
 #joy-live-modal .joy-axis-val { font-size: 0.95rem; width: 48px; }
 #joy-live-modal .joy-axis-track { height: 10px; }
 #joy-live-modal .joy-btn-state {

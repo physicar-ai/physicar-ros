@@ -7,7 +7,10 @@
 #include <cassert>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #if __has_include(<cv_bridge/cv_bridge.hpp>)
 #include <cv_bridge/cv_bridge.hpp>
@@ -31,6 +34,7 @@
 #include <libcamera/request.h>
 #include <libcamera/stream.h>
 #include <memory>
+#include <mutex>
 #include <opencv2/core/mat.hpp>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgcodecs.hpp>
@@ -49,6 +53,7 @@
 #include <rclcpp/parameter_value.hpp>
 #include <rclcpp/publisher.hpp>
 #include <rclcpp/time.hpp>
+#include <rclcpp/utilities.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <regex>
 #include <sensor_msgs/image_encodings.hpp>
@@ -88,7 +93,16 @@ private:
   std::vector<std::thread> request_threads;
   std::unordered_map<const libcamera::Request *, std::mutex> request_mutexes;
   std::unordered_map<const libcamera::Request *, std::condition_variable> request_condvars;
+  std::unordered_map<const libcamera::Request *, bool> request_completed; // guarded by the request's mutex
   std::atomic<bool> running;
+
+  // a camera that no longer delivers pictures (see giveUp)
+  static constexpr int STALL_SECONDS = 5;
+  std::atomic<uint64_t> frame_count {0};
+  uint64_t stall_frame_count = 0;
+  int stall_seconds = 0;
+  rclcpp::TimerBase::SharedPtr stall_timer;
+  std::atomic<bool> given_up {false};
 
   struct buffer_info_t
   {
@@ -135,6 +149,9 @@ private:
 
   void
   process(libcamera::Request *const request);
+
+  void
+  giveUp(const std::string &reason);
 
   void
   postParameterChange(const std::vector<rclcpp::Parameter> &parameters);
@@ -585,14 +602,17 @@ CameraNode::CameraNode(const rclcpp::NodeOptions &options)
     requests.push_back(std::move(request));
   }
 
-  // create a processing thread per request
-  running = true;
+  // create mutexes in-place, all of them before the first thread looks its own up
   for (const std::unique_ptr<libcamera::Request> &request : requests) {
-    // create mutexes in-place
     request_mutexes[request.get()];
     request_condvars[request.get()];
-    request_threads.emplace_back(&CameraNode::process, this, request.get());
+    request_completed[request.get()] = false;
   }
+
+  // create a processing thread per request
+  running = true;
+  for (const std::unique_ptr<libcamera::Request> &request : requests)
+    request_threads.emplace_back(&CameraNode::process, this, request.get());
 
   // register callback
   camera->requestCompleted.connect(this, &CameraNode::requestComplete);
@@ -604,6 +624,18 @@ CameraNode::CameraNode(const rclcpp::NodeOptions &options)
   // queue all requests
   for (std::unique_ptr<libcamera::Request> &request : requests)
     camera->queueRequest(request.get());
+
+  // Nothing outside this process notices a camera that stopped: the topics stay,
+  // the last picture stays, and the launch file restarts only what has ended.
+  // Seconds are counted by ticks of this timer, not by the clock: a machine that
+  // is too busy to run this process does not count.
+  stall_timer = create_wall_timer(std::chrono::seconds(1), [this]() {
+    const uint64_t count = frame_count;
+    stall_seconds = (count == stall_frame_count) ? stall_seconds + 1 : 0;
+    stall_frame_count = count;
+    if (stall_seconds >= STALL_SECONDS)
+      giveUp("no picture for " + std::to_string(STALL_SECONDS) + " s");
+  });
 }
 
 CameraNode::~CameraNode()
@@ -615,9 +647,12 @@ CameraNode::~CameraNode()
   // stop request processing threads
   running = false;
 
-  // unlock all threads
-  for (auto &[req, condvar] : request_condvars)
+  // unlock all threads (with the mutex: a thread between its check of "running"
+  // and the wait would miss the notification and never end)
+  for (auto &[req, condvar] : request_condvars) {
+    std::unique_lock lk(request_mutexes.at(req));
     condvar.notify_all();
+  }
 
   // wait for all currently running threads to finish
   for (std::thread &thread : request_threads)
@@ -640,7 +675,28 @@ void
 CameraNode::requestComplete(libcamera::Request *const request)
 {
   std::unique_lock lk(request_mutexes.at(request));
+  // The flag tells the thread, not the notification: on a busy machine the thread may
+  // not be back in its wait yet, and a notification nobody waits for is lost. The
+  // request was then never queued again, and with the last one the pictures stopped.
+  request_completed.at(request) = true;
   request_condvars.at(request).notify_one();
+}
+
+// End the process so that the launch file starts the node again (respawn): that brings the
+// camera back in about 3 s. A fresh start is the way back libcamera offers after "Camera
+// frontend has timed out" (the camera is stopped, its requests come back cancelled).
+void
+CameraNode::giveUp(const std::string &reason)
+{
+  if (given_up.exchange(true))
+    return;
+  RCLCPP_FATAL_STREAM(get_logger(), "camera stopped (" << reason << "), ending the node to start it again");
+  // The way out of a SIGTERM; should it hang on the stopped camera, end anyway.
+  std::thread([]() {
+    std::this_thread::sleep_for(std::chrono::seconds(3));
+    std::_Exit(EXIT_FAILURE);
+  }).detach();
+  rclcpp::shutdown();
 }
 
 void
@@ -649,12 +705,15 @@ CameraNode::process(libcamera::Request *const request)
   while (true) {
     // block until request is available
     std::unique_lock lk(request_mutexes.at(request));
-    request_condvars.at(request).wait(lk);
+    bool &completed = request_completed.at(request);
+    request_condvars.at(request).wait(lk, [&]() { return completed || !running; });
+    completed = false;
 
     if (!running)
       return;
 
     if (request->status() == libcamera::Request::RequestComplete) {
+      ++frame_count;
       assert(request->buffers().size() == 1);
 
       // get the stream and buffer from the request
@@ -768,7 +827,10 @@ CameraNode::process(libcamera::Request *const request)
       pub_ci->publish(ci);
     }
     else if (request->status() == libcamera::Request::RequestCancelled) {
-      RCLCPP_ERROR_STREAM(get_logger(), "request '" << request->toString() << "' cancelled");
+      // This node stops the camera only after its threads have ended: libcamera gave up.
+      // Queued again, the request would come back cancelled at once, for ever.
+      giveUp("request '" + request->toString() + "' cancelled");
+      return;
     }
 
     // redeclare implicitly undeclared parameters

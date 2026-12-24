@@ -80,6 +80,16 @@ if [ -f "$_POL_SRC" ] && ! sudo cmp -s "$_POL_SRC" "$_POL_DST" 2>/dev/null; then
   echo "[physicar] chromium kiosk policy refreshed"
 fi
 
+# Jupyter kernel of the notebooks (the installer registers it once): a plain
+# file in the user's home, copied again when the repo's differs.
+_KRN_SRC="$PHYSICAR_ROS_DIR/deploy/jupyter-kernel.json"
+_KRN_DST="/home/physicar/.local/share/jupyter/kernels/physicar-ai/kernel.json"
+if [ -f "$_KRN_SRC" ] && ! cmp -s "$_KRN_SRC" "$_KRN_DST" 2>/dev/null; then
+  sudo -u physicar mkdir -p "$(dirname "$_KRN_DST")"
+  sudo -u physicar cp "$_KRN_SRC" "$_KRN_DST"
+  echo "[physicar] Jupyter kernel file refreshed"
+fi
+
 # chrony drop-in (NTS on an RTC-less board): chronyd's AppArmor profile cannot
 # read a symlink into /opt — reinstall on change and restart chrony.
 _CHR_SRC="$PHYSICAR_ROS_DIR/deploy/real/etc/chrony/conf.d/physicar.conf"
@@ -90,6 +100,14 @@ if [ -f "$_CHR_SRC" ] && ! sudo cmp -s "$_CHR_SRC" "$_CHR_DST" 2>/dev/null; then
   echo "[physicar] chrony drop-in refreshed"
 fi
 
+# Option of the onboard Wi-Fi driver (see the file). Read when the driver is loaded, so it applies on the NEXT start.
+_MOD_SRC="$PHYSICAR_ROS_DIR/deploy/real/etc/modprobe.d/physicar-wifi.conf"
+_MOD_DST="/etc/modprobe.d/physicar-wifi.conf"
+if [ -f "$_MOD_SRC" ] && [ "$(readlink "$_MOD_DST" 2>/dev/null)" != "$_MOD_SRC" ]; then
+  sudo ln -sfn "$_MOD_SRC" "$_MOD_DST"
+  echo "[physicar] Wi-Fi driver option linked"
+fi
+
 # NM dispatcher hook: NetworkManager refuses dispatcher scripts that are not
 # root-owned, so the repo copy cannot be symlinked — reinstall on change.
 _DISP_SRC="$PHYSICAR_ROS_DIR/deploy/real/etc/NetworkManager/dispatcher.d/90-physicar-cert"
@@ -97,6 +115,16 @@ _DISP_DST="/etc/NetworkManager/dispatcher.d/90-physicar-cert"
 if [ -f "$_DISP_SRC" ] && ! sudo cmp -s "$_DISP_SRC" "$_DISP_DST" 2>/dev/null; then
   sudo install -m 755 -o root -g root "$_DISP_SRC" "$_DISP_DST"
   echo "[physicar] NM dispatcher hook refreshed"
+fi
+
+# cloud-init drop-in: without it cloud-init puts the SD card's name ("physicar") back into
+# /etc/hostname at every boot, and until the name was set below every robot showed up as
+# "physicar" on the network. Read early in the boot, so it applies on the NEXT one.
+_CI_SRC="$PHYSICAR_ROS_DIR/deploy/real/etc/cloud/cloud.cfg.d/99-physicar-hostname.cfg"
+_CI_DST="/etc/cloud/cloud.cfg.d/99-physicar-hostname.cfg"
+if [ -f "$_CI_SRC" ] && [ -d /etc/cloud/cloud.cfg.d ] && ! sudo cmp -s "$_CI_SRC" "$_CI_DST" 2>/dev/null; then
+  sudo install -m 644 -o root -g root "$_CI_SRC" "$_CI_DST"
+  echo "[physicar] cloud-init host name drop-in refreshed"
 fi
 
 # PWM overlay: /boot needs a compiled dtbo; recompile when the repo dts
@@ -242,9 +270,10 @@ done
   fi
 
   # ── 2. STA autoconnect check ──
+  # Only when a Wi-Fi is saved: the hotspot's own profile is of the same type.
   _sta_connected=0
   _sta_freq=0
-  if sudo nmcli -t -f NAME,TYPE connection show 2>/dev/null | grep -q '802-11-wireless'; then
+  if sudo nmcli -t -f NAME,TYPE connection show 2>/dev/null | grep -v '^physicar-hotspot:' | grep -q '802-11-wireless'; then
     sudo nmcli device wifi rescan ifname wlan0 &>/dev/null || true
     sleep 2
     for _try in 1 2 3; do
@@ -319,21 +348,19 @@ done
 
     # Query AP phy's supported non-DFS frequencies → build candidate list
     # Only include channels that are: enabled, no-radar, and in our allowed set
+    # Lines like: "* 5180.0 MHz [36] (23.0 dBm)". Skip disabled, radar and no-IR
+    # lines (no IR = the kernel refuses an AP there; NetworkManager would only
+    # time out). One sed: processes per line took ~7 s in the busy boot.
     _supported_5g=""
     _supported_24g=""
-    while IFS= read -r _line; do
-      # Parse lines like: "* 5180.0 MHz [36] (23.0 dBm)"
-      # Skip disabled, radar and no-IR lines (no IR = the kernel refuses an AP
-      # there; NetworkManager would only time out)
-      echo "$_line" | grep -qE 'disabled|radar|no IR' && continue
-      _freq=$(echo "$_line" | grep -oP '\d{4,5}(?=\.0 MHz)')
-      [ -z "$_freq" ] && continue
+    while read -r _freq; do
       case "$_freq" in
         5180|5200|5220|5240)               _supported_5g="$_supported_5g ${_freq}" ;;  # UNII-1
         5745|5765|5785|5805|5825)           _supported_5g="$_supported_5g ${_freq}" ;;  # UNII-3
         2412|2437|2462)                     _supported_24g="$_supported_24g ${_freq}" ;; # ch 1,6,11
       esac
-    done < <(sudo iw phy "$_ap_phy" info 2>/dev/null | grep "MHz")
+    done < <(sudo iw phy "$_ap_phy" info 2>/dev/null \
+             | sed -nE '/disabled|radar|no IR/d; s/.*[^0-9]([0-9]{4,5})\.0 MHz.*/\1/p')
 
     # Map frequencies to channels
     _freq_to_ch() {
@@ -441,9 +468,14 @@ done
     echo "address=/connectivity-check.ubuntu.com/${_AP_IP}"
     echo ""
     echo "no-resolv"
+    # The robot's own resolver asks the name server of the network the robot is in, the only one that
+    # answers where a school lets no other through. All are asked at once and the first answer counts:
+    # one after the other, a robot in no network never gets to the end and the laptop waits 5-19 s for a page.
+    echo "server=127.0.0.53"
     echo "server=1.1.1.1"
     echo "server=8.8.8.8"
     echo "server=8.8.4.4"
+    echo "all-servers"
   } | sudo tee /etc/NetworkManager/dnsmasq-shared.d/physicar.conf > /dev/null
 
   # ── 6. Hotspot NM keyfile (bypasses netplan passthrough) ──
@@ -749,6 +781,7 @@ DISPLAY=:1 bash "$PHYSICAR_ROS_DIR/deploy/vnc/set-wallpaper.sh" &>/dev/null &
 if ! pgrep -x tint2 > /dev/null 2>&1; then
   DISPLAY=:1 tint2 &>/dev/null &
 fi
+bash "$PHYSICAR_ROS_DIR/deploy/vnc/rviz-default.sh"
 
 sudo xhost +SI:localuser:physicar &>/dev/null || true
 
@@ -1118,7 +1151,10 @@ converge_codeserver_settings "$CODE_USER_DIR/settings.json"
 # differs, install that one and restart the service (so the media/folder/branding
 # re-applies below hit the new bundle). Before raising the pin, download the new
 # release tar and grep that the patch patterns (B/C·folder) and branding paths still
-# hold. Failure/offline/timeout keeps the current version — never block boot (retried next boot).
+# hold — with the patterns of the release before as well: at a robot's first start after an
+# update, the new pin meets the functions of the old physicar.sh. So a version that needs new
+# patterns takes two releases: the patterns first, the pin after them.
+# Failure/offline/timeout keeps the current version — never block boot (retried next boot).
 converge_codeserver_version() {
   CS_PIN=$(tr -d '[:space:]' < "$PHYSICAR_ROS_DIR/deploy/code-server-version" 2>/dev/null || true)
   # The first --version line can be a config-file creation log line — pick only the version line
@@ -1130,6 +1166,8 @@ converge_codeserver_version() {
   fi
   if [ -n "$CS_PIN" ] && [ "$CS_PIN" != "$CS_CUR" ]; then
     echo "[code-server] ${CS_CUR:-none} -> $CS_PIN"
+    # a copy that does not run (the power went while it was written) would count as installed
+    sudo rm -rf "/usr/local/lib/code-server-$CS_PIN"
     # pipefail: `curl | sh` otherwise reports sh's status (0 on an empty download) and the cleanup
     # below would delete the running version. Verify the installed version before trusting it.
     if timeout 300 bash -c "set -o pipefail; curl -fsSL https://code-server.dev/install.sh | sudo sh -s -- --method=standalone --prefix=/usr/local --version='$CS_PIN'" \
@@ -1139,12 +1177,15 @@ converge_codeserver_version() {
       sudo ln -sfn "/usr/local/lib/code-server-$CS_PIN" /usr/local/lib/code-server
       # Switch the service to the new version, then remove old version directories
       # (standalone stacks /usr/local/lib/code-server-<ver> per version — SD card space)
+      # and the archive the install script keeps (over 200 MB per version)
       sudo systemctl restart physicar-code.service 2>/dev/null || true
+      sync   # the new files are on the card before the old version goes
       for _d in /usr/local/lib/code-server-*; do
         if [ -d "$_d" ] && [ "$_d" != "/usr/local/lib/code-server-$CS_PIN" ]; then
           sudo rm -rf "$_d"
         fi
       done
+      sudo rm -rf /root/.cache/code-server
     else
       echo "[code-server] WARNING: update failed — keeping ${CS_CUR:-none}"
     fi
@@ -1166,14 +1207,18 @@ patch_codeserver_webview_media() {
 
   # Allow-list patterns per code-server generation (each patched idempotently):
   #  A) legacy literal allow string
-  #  B) 4.12x workbench JS — allow list built as a JS array
-  #  C) 4.12x inner webview iframe (pre/index.html) — allowRules array
+  #  B) workbench JS — allow list built as a JS array
+  #  C) inner webview iframe (pre/index.html) — allowRules array
+  # B and C name only the entries that every version has: 4.151 adds
+  # local-network-access by itself, for the browsers that know it.
   local A_OLD='clipboard-read; clipboard-write'
   local A_NEW='clipboard-read; clipboard-write; microphone; camera'
-  local B_OLD='"cross-origin-isolated","autoplay","local-network-access"'
-  local B_NEW='"cross-origin-isolated","autoplay","local-network-access","microphone","camera"'
-  local C_OLD="'cross-origin-isolated;', 'autoplay;', 'local-network-access;'"
-  local C_NEW="'cross-origin-isolated;', 'autoplay;', 'local-network-access;', 'microphone;', 'camera;'"
+  local B_OLD='"cross-origin-isolated","autoplay"'
+  local B_NEW='"cross-origin-isolated","autoplay","microphone","camera"'
+  local C_OLD="'cross-origin-isolated;', 'autoplay;'"
+  local C_NEW="'cross-origin-isolated;', 'autoplay;', 'microphone;', 'camera;'"
+  # there already, also from the pattern of an earlier release
+  local B_HAS='"microphone","camera"' C_HAS="'microphone;', 'camera;'"
 
   local n=0 f changed
   while IFS= read -r f; do
@@ -1181,10 +1226,10 @@ patch_codeserver_webview_media() {
     if grep -qF "$A_OLD" "$f" && ! grep -qF "$A_NEW" "$f"; then
       sudo sed -i "s/$A_OLD/$A_NEW/g" "$f" && changed=1
     fi
-    if grep -qF "$B_OLD" "$f" && ! grep -qF "$B_NEW" "$f"; then
+    if grep -qF "$B_OLD" "$f" && ! grep -qF "$B_HAS" "$f"; then
       sudo sed -i "s/$B_OLD/$B_NEW/g" "$f" && changed=1
     fi
-    if grep -qF "$C_OLD" "$f" && ! grep -qF "$C_NEW" "$f"; then
+    if grep -qF "$C_OLD" "$f" && ! grep -qF "$C_HAS" "$f"; then
       sudo sed -i "s|$C_OLD|$C_NEW|g" "$f" && changed=1
     fi
     [ "$changed" = "1" ] && n=$((n+1))
@@ -1216,24 +1261,30 @@ CSPFIX
   # the patched allow-lists. If none do, a code-server update changed the
   # pattern shape (it happened at 4.12x already) — warn loudly so it shows up
   # in the boot log instead of mic/cam just silently breaking.
-  if ! grep -rqF -e "$A_NEW" -e "$B_NEW" -e "$C_NEW" "$cs_vscode/out" 2>/dev/null; then
+  if ! grep -rqF -e "$A_NEW" -e "$B_HAS" -e "$C_HAS" "$cs_vscode/out" 2>/dev/null; then
     echo "[media-patch] WARNING: no known allow-list pattern found in this code-server version — webview mic/cam will stay blocked until the patterns in this function are updated"
   fi
 }
 patch_codeserver_webview_media || true
 
-# ── Webview service-worker non-blocking patch (idempotent, every boot) ──
-# VS Code's webview bootstrap (pre/index.html) AWAITS a ServiceWorker
-# update() before rendering any webview content, and Chrome throttles
-# repeated update jobs on one registration by ~60s (several webviews x page
-# reloads hit this constantly) — a throttled job blanked every panel for the
-# full delay: the "sometimes instant, sometimes 1-2 min blank" lottery
-# (real devices and cloud sim alike; measured 59s stalls on-device).
-# The SW scope embeds the build commit (/stable-<commit>/...), so a
-# code-server update lands on a fresh scope and stale resources are
-# impossible — the blocking wait is redundant; make it fire-and-forget and
-# resync the CSP script hash. A code-server update restores the stock file,
-# so re-apply every boot (no-op when already patched).
+# ── Webview service-worker patch (idempotent, every boot) ──
+# A web page inside the editor (the PhysiCar panel, app.physicar) gets its files
+# through VS Code's webview ServiceWorker. Two things in the start of such a
+# page (pre/index.html) could keep it blank:
+# - It AWAITS an update() of that worker, and Chrome can hold an update job
+#   back for ~60s (real devices and cloud sim alike). Not awaiting it is not
+#   enough: register() of the next page waits in the same queue. The SW scope
+#   embeds the build commit (/stable-<commit>/...), so a code-server update
+#   lands on a fresh scope and stale resources are impossible: no check at all.
+# - It waits until that worker controls the page and hands the files to "the
+#   controller". On a browser's first visit a page can load just before the
+#   worker takes over. It then stays with code-server's own worker (scope /),
+#   which drops the files, or with none and waits for ever: a blank panel or a
+#   spinner that never ends, until the window is loaded again. The files go to
+#   the worker of the page's own registration instead. Do not wait for its
+#   state "activated": WebKit once told a page "activating" and nothing more.
+# The CSP script hash is resynced. A code-server update restores the stock
+# file, so re-apply every boot (no-op when already patched).
 patch_codeserver_webview_sw() {
   local cs_bin cs_vscode f
   cs_bin=$(readlink -f "$(command -v code-server)" 2>/dev/null) || return 0
@@ -1245,25 +1296,27 @@ patch_codeserver_webview_sw() {
 import base64, hashlib, re, sys
 p = sys.argv[1]
 src = open(p, encoding="utf-8").read()
-old = "registration = await registration.update();"
-if old not in src:
-    if "registration.update().catch" not in src:
-        print("[sw-patch] WARNING: known pattern not found in this code-server version — webviews may stall behind Chrome's SW update throttle until this patch is updated")
+if "ownWorker" in src:
     sys.exit(0)
 m = re.search(r'(<script async type="module">)(.*?)(</script>)', src, re.S)
-if not m:
-    print("[sw-patch] WARNING: inline script block not found"); sys.exit(0)
-script = m.group(2).replace(old,
-    "/* PhysiCar: fire-and-forget — Chrome throttles repeated update() jobs\n"
-    "\t\t\t\t\t\t   ~60s and awaiting blanks every webview for the delay; the SW\n"
-    "\t\t\t\t\t\t   scope embeds the build commit, so stale resources are\n"
-    "\t\t\t\t\t\t   impossible after a code-server update. */\n"
-    "\t\t\t\t\t\tregistration.update().catch(() => {});", 1)
+script = m.group(2) if m else ""
+# the wait for the worker: the stock lines, or what this patch made of them before
+wait = re.compile(r"if \(navigator\.serviceWorker\.controller\) \{(?:(?!return resolve).)*?"
+                  r"'controllerchange', r, \{ once: true \}\);\s*\}\);\s*\}\n", re.S)
+ready = "const workerReady = new Promise("
+send = "assertIsDefined(navigator.serviceWorker.controller).postMessage("
+if (len(wait.findall(script)), script.count(ready), script.count(send)) != (1, 1, 3):
+    print("[sw-patch] WARNING: known pattern not found in this code-server version — webviews may stay blank on a first visit until this patch is updated")
+    sys.exit(0)
+script = wait.sub(lambda _: "/* PhysiCar: this page's own worker, whoever controls the page; no update check */\n"
+    "\t\t\t\t\townWorker = () => [registration.active, navigator.serviceWorker.controller].find(w => w?.scriptURL.startsWith(registration.scope));\n"
+    "\t\t\t\t\twhile (!ownWorker()) { await new Promise(r => setTimeout(r, 20)); }\n", script)
+script = script.replace(ready, "let ownWorker;\n\t\t" + ready).replace(send, "assertIsDefined(ownWorker()).postMessage(")
 out = src[:m.start(2)] + script + src[m.end(2):]
 h = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode()
 out = re.sub(r"script-src 'sha256-[A-Za-z0-9+/=]+'", "script-src 'sha256-" + h + "'", out, count=1)
 open(p, "w", encoding="utf-8", newline="\n").write(out)
-print("[sw-patch] webview SW update made non-blocking")
+print("[sw-patch] webviews hand their files to their own worker")
 PYSW
 }
 patch_codeserver_webview_sw || true
@@ -1380,10 +1433,14 @@ user = {}
 if os.path.islink(user_path):
     os.remove(user_path)   # remove the old symlink (cause of read-only save failures)
 elif os.path.exists(user_path):
+    text = open(user_path, encoding="utf-8", errors="replace").read().strip("\0 \t\r\n")
     try:
-        user = json.load(open(user_path))
-    except Exception:
-        user = {}
+        user = json.loads(text or "{}")   # emptied by a power cut: the seed again
+    except Exception as e:
+        # JSONC (comments, trailing commas) or a broken file: do not touch it — treating it as
+        # empty rewrote the user's whole file with the seed. New seed keys do not reach such a file.
+        print("[settings] merge skipped — user settings.json is not plain JSON: " + str(e))
+        sys.exit(0)
 merged = {**managed, **user}
 if not os.path.exists(user_path) or merged != user:
     json.dump(merged, open(user_path, 'w'), indent=2, ensure_ascii=False)
@@ -1418,7 +1475,7 @@ if [ ! -f "$EXT_MARKER" ]; then
 fi
 
 # ── physicar-ext freshness + built-in baseline (idempotent, every boot) ──
-# In-session auto-update is disabled (extensions.autoUpdate=false in managed
+# In-session auto-update is disabled ("extensions.autoUpdate": "off" in managed
 # settings) because a mid-session gallery update tears down the running
 # extension's webviews (blank panels) and forces slow extension-host restarts
 # on every reload. Instead, converge to the latest here at boot, before
@@ -1483,7 +1540,8 @@ print(".".join(map(str, max(vs))) if vs else "")' "$_ext_major" 2>/dev/null)
     if [ -n "$_ext_want" ]; then
       [ -n "$CS_VSCODE" ] && sudo rm -rf "$CS_VSCODE/extensions/physicar-ext-builtin" 2>/dev/null
       _ext_out=$(timeout 60 /usr/local/bin/code-server --install-extension "physicar.physicar-ext@$_ext_want" --force 2>&1) || true
-      echo "$_ext_out" | grep -i "successfully installed\|already installed\|Error\|Failed" | head -3 | sed 's/^/[physicar] ext: /'
+      # everything but the noise: when it fails, the reason stands in a line of its own
+      echo "$_ext_out" | grep -v '^[[:space:]]*$\|^[[:space:]]*at \|^Installing extension\|DeprecationWarning\|--trace-deprecation' | head -4 | sed 's/^/[physicar] ext: /'
     else
       echo "[physicar] ext: no physicar-ext ${_ext_major}.x on open-vsx - keeping $_ext_cur"
     fi
@@ -1553,7 +1611,6 @@ rm -f /dev/shm/fastrtps_* 2>/dev/null
 # (UdpRcvbufErrors), leaving endpoints unmatched.
 sudo sysctl -qw net.core.rmem_max=16777216 net.core.rmem_default=4194304 net.core.wmem_max=16777216 2>/dev/null || true
 
-UPDATE_SIGNAL="/tmp/.physicar-update-ready"
 BUILD_LOCK="/tmp/.physicar-build.lock"
 # Marker the updater keeps while its own build is in flight (see updater.sh)
 UPDATER_BUILDING="/tmp/.physicar-build-pending"
@@ -1642,8 +1699,6 @@ if [ "$DEV" != "true" ] && [ -f "$PHYSICAR_ROS_DIR/updater.sh" ]; then
     fi
 fi
 
-rm -f "$UPDATE_SIGNAL"
-
 # Build only once on first boot (or if install/ is missing)
 if [ ! -d "$PHYSICAR_WS/install" ]; then
     do_build
@@ -1663,6 +1718,7 @@ REQUIRED_EXECUTABLES=(
     "physicar_camera/lib/physicar_camera/camera_node"
     "physicar_webserver/lib/physicar_webserver/webserver_node.py"
     "physicar_laser_odom/lib/physicar_laser_odom/laser_odom_node"
+    "physicar_laser_odom/lib/physicar_laser_odom/odom_node"
     "physicar_teleop/lib/physicar_teleop/joy_teleop_node"
 )
 
@@ -1735,6 +1791,11 @@ log_housekeeping() {
 }
 log_housekeeping
 
+# The system empties /tmp once a day of everything older than 10 days. When the clock is set ahead while the robot
+# runs (switched on without internet, a Wi-Fi joined later), all files from before look months old, among them the
+# parameter files of the launch, and without its file no node can be started again. So they stay.
+sudo mkdir -p /run/tmpfiles.d && echo 'x /tmp/launch_params_*' | sudo tee /run/tmpfiles.d/physicar.conf >/dev/null || true
+
 FAIL_STREAK=0
 while true; do
     if ! verify_install; then
@@ -1752,14 +1813,6 @@ while true; do
     wait $LAUNCH_PID 2>/dev/null
 
     cleanup_stray_nodes
-
-    if [ -f "$UPDATE_SIGNAL" ]; then
-        rm -f "$UPDATE_SIGNAL"
-        echo "[physicar] Update detected → rebuilding..."
-        do_build
-        FAIL_STREAK=0
-        continue
-    fi
 
     # Exponential backoff on rapid crash loops; reset after a healthy run.
     if [ $((SECONDS - LAUNCH_T0)) -ge 60 ]; then

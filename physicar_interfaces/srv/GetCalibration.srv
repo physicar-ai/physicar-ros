@@ -27,6 +27,10 @@ bool reverse_direction   # true: 90° above = forward (reversed ESC)
 # Per-car speed gain (scales ESC duty offset)
 float64 speed_gain       # 0.5 ~ 2.0, default 1.0
 
+# Camera gain in force (true degrees per servo degree)
+float64 pan_gain         # 0.8 ~ 1.1, default 0.95
+float64 tilt_gain        # 0.8 ~ 1.1, default 0.95
+
 # Source of current calibration
 string source           # 'json_file', 'yaml_params', or 'defaults'
 string calibration_json # Full calibration as JSON string

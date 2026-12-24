@@ -11,7 +11,7 @@ Each page is a self-contained document that loads only the JS/CSS it
 needs. Served via ``_load_html`` so /static asset references get
 cache-busting ``?v=<mtime>`` query strings.
 
-    /app        - main UI (Control + service tabs + Simulator + Sensors)
+    /app        - main UI (sensors | CONTROL, MY APP, VNC | SIMULATOR)
 """
 
 from fastapi import APIRouter

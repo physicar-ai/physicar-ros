@@ -27,7 +27,6 @@ export CYCLONEDDS_URI="file://$PHYSICAR_ROS_DIR/deploy/sim/cyclonedds-net.xml"
 export ROS_AUTOMATIC_DISCOVERY_RANGE=SUBNET
 export PHYSICAR_SIM_API="http://172.30.0.3:9003"
 
-UPDATE_SIGNAL="/tmp/.physicar-update-ready"
 BUILD_LOCK="/tmp/.physicar-build.lock"
 # Marker the updater keeps while its own build is in flight (see updater.sh)
 UPDATER_BUILDING="/tmp/.physicar-build-pending"
@@ -119,8 +118,6 @@ if [ -f "$PHYSICAR_ROS_DIR/updater.sh" ]; then
     fi
 fi
 
-rm -f "$UPDATE_SIGNAL"
-
 if [ ! -d "$PHYSICAR_WS/install" ]; then
     do_build
 else
@@ -136,6 +133,7 @@ REQUIRED_EXECUTABLES=(
     "physicar_bringup/lib/physicar_bringup/topic_watchdog_node"
     "physicar_webserver/lib/physicar_webserver/webserver_node.py"
     "physicar_laser_odom/lib/physicar_laser_odom/laser_odom_node"
+    "physicar_laser_odom/lib/physicar_laser_odom/odom_node"
 )
 
 verify_install() {
@@ -212,15 +210,6 @@ while true; do
     wait $LAUNCH_PID 2>/dev/null
 
     cleanup_stray_nodes
-
-    if [ -f "$UPDATE_SIGNAL" ]; then
-        rm -f "$UPDATE_SIGNAL"
-        echo "[physicar] Update detected → rebuilding..."
-        do_build
-        boot_status starting
-        FAIL_STREAK=0
-        continue
-    fi
 
     # Exponential backoff on rapid crash loops; reset after a healthy run.
     if [ $((SECONDS - LAUNCH_T0)) -ge 60 ]; then

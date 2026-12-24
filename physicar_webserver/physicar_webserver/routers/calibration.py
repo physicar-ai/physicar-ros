@@ -32,6 +32,12 @@ class CalibrationValueRequest(BaseModel):
     save: bool = Field(default=True, description="Save to calibration file")
 
 
+class CalibrationGainRequest(BaseModel):
+    """Calibration gain request."""
+    value: float = Field(..., description="True degrees per servo degree (0.8 to 1.1)")
+    save: bool = Field(default=True, description="Save to calibration file")
+
+
 class CalibrationBoolRequest(BaseModel):
     """Calibration boolean request."""
     enabled: bool = Field(..., description="Enable/disable")
@@ -51,6 +57,7 @@ async def get_calibration():
     - steering_center: Steering servo center offset
     - pan_center: Camera pan servo center offset
     - tilt_center: Camera tilt servo center offset
+    - pan_gain, tilt_gain: Camera pan / tilt gain in force (true degrees per servo degree)
     - reverse_direction: ESC reverse direction enabled
     - max_steering: Maximum steering angle
     - max_speed: Maximum speed
@@ -137,6 +144,44 @@ async def set_tilt_center(request: CalibrationValueRequest):
         )
     except Exception as e:
         raise HTTPException(500, str(e))
+
+
+# =============================================================================
+# Set Calibration - Camera gains
+# =============================================================================
+
+async def _set_gain(channel: str, request: CalibrationGainRequest):
+    reject_in_sim("calibration")
+    if not 0.8 <= request.value <= 1.1:
+        raise HTTPException(400, f"{channel} must be between 0.8 and 1.1")
+    bridge = get_ros_bridge()
+    if not bridge.is_ready:
+        raise HTTPException(503, "ROS bridge not ready")
+    
+    try:
+        return await bridge.set_calibration(
+            channel=channel,
+            max_value=request.value,
+            save=request.save
+        )
+    except Exception as e:
+        raise HTTPException(500, str(e))
+
+
+@router.post("/pan_gain")
+async def set_pan_gain(request: CalibrationGainRequest):
+    """
+    Set camera pan gain (true degrees per servo degree).
+    """
+    return await _set_gain("pan_gain", request)
+
+
+@router.post("/tilt_gain")
+async def set_tilt_gain(request: CalibrationGainRequest):
+    """
+    Set camera tilt gain (true degrees per servo degree).
+    """
+    return await _set_gain("tilt_gain", request)
 
 
 # =============================================================================

@@ -296,13 +296,14 @@ private:
       battery_voltage_ = d[6] / 10.0;
     }
     else if (func == FUNC_REPORT_MPU_RAW && len >= 18) {
-      // MPU9250: gyro ±500dps → rad/s
+      // MPU9250: gyro ±500dps → rad/s. The signs here keep /imu as it was on this older board: only the
+      // ICM20948 was measured when publish_imu got its axes right
       constexpr double gyro_r = 1.0 / 3754.9;
-      imu_.gx =  unpack_i16(d + 0) * gyro_r;
-      imu_.gy = -unpack_i16(d + 2) * gyro_r;
+      imu_.gx = -unpack_i16(d + 0) * gyro_r;
+      imu_.gy =  unpack_i16(d + 2) * gyro_r;
       imu_.gz = -unpack_i16(d + 4) * gyro_r;
       // accel ±2g
-      constexpr double acc_r = 1.0 / 1671.84;
+      constexpr double acc_r = -1.0 / 1671.84;
       imu_.ax = unpack_i16(d + 6)  * acc_r;
       imu_.ay = unpack_i16(d + 8)  * acc_r;
       imu_.az = unpack_i16(d + 10) * acc_r;
@@ -578,22 +579,35 @@ public:
 struct CalibrationData {
   // Allowed speed gain. A stored value outside it is clamped into it on load.
   static constexpr double MIN_SPEED_GAIN = 0.5, MAX_SPEED_GAIN = 2.0;
+  // The same for the camera's pan and tilt gain (true degrees per servo degree)
+  static constexpr double MIN_CAMERA_GAIN = 0.8, MAX_CAMERA_GAIN = 1.1, DEFAULT_CAMERA_GAIN = 0.95;
 
   double steering_center = 0, pan_center = 0, tilt_center = 0;
   bool reverse_direction = false;
   double speed_gain = 1.0;
+  // 0 = nobody has set it on this robot: the ROS parameter counts and nothing is saved,
+  // so that a new default reaches the robot
+  double pan_gain = 0, tilt_gain = 0;
   std::string source = "defaults";
   bool is_saved = false;
+
+  // Not a number, 0 or below: not set
+  static double camera_gain_or(double gain, double not_set) {
+    return (std::isfinite(gain) && gain > 0) ? std::clamp(gain, MIN_CAMERA_GAIN, MAX_CAMERA_GAIN) : not_set;
+  }
 
   std::string to_json() const {
     char buf[256];
     std::snprintf(buf, sizeof(buf),
       "{\n  \"steering_center\": %.2f,\n  \"pan_center\": %.2f,\n"
       "  \"tilt_center\": %.2f,\n  \"reverse_direction\": %s,\n"
-      "  \"speed_gain\": %.2f\n}",
+      "  \"speed_gain\": %.2f",
       steering_center, pan_center, tilt_center,
       reverse_direction ? "true" : "false", speed_gain);
-    return buf;
+    std::string json = buf;
+    if (pan_gain > 0) json += ",\n  \"pan_gain\": " + std::to_string(pan_gain);
+    if (tilt_gain > 0) json += ",\n  \"tilt_gain\": " + std::to_string(tilt_gain);
+    return json + "\n}";
   }
 
   bool save(const std::string & path) {
@@ -648,6 +662,8 @@ struct CalibrationData {
     double sg = get_double("speed_gain", -1);
     if (sg < 0) sg = get_double("esc_gain", 1.0);
     cal.speed_gain = std::clamp(finite_or(sg, 1.0), MIN_SPEED_GAIN, MAX_SPEED_GAIN);
+    cal.pan_gain = camera_gain_or(get_double("pan_gain", 0.0), 0.0);
+    cal.tilt_gain = camera_gain_or(get_double("tilt_gain", 0.0), 0.0);
     cal.source = "json_file";
     cal.is_saved = true;
     return cal;
@@ -704,6 +720,8 @@ public:
     declare_parameter("tilt_center", 0.0);
     declare_parameter("reverse_direction", false);
     declare_parameter("speed_gain", 1.0);
+    declare_parameter("pan_gain", CalibrationData::DEFAULT_CAMERA_GAIN);
+    declare_parameter("tilt_gain", CalibrationData::DEFAULT_CAMERA_GAIN);
     declare_parameter("cmd_timeout", DEFAULT_CMD_TIMEOUT);   // drive-command validity window (s) — auto-stop past it, 0=off
     declare_parameter("brake_timeout", DEFAULT_BRAKE_TIMEOUT);   // longest active brake after a stop (s) — neutral past it
     declare_parameter("wheel_radius", 0.0375);
@@ -754,11 +772,11 @@ public:
 
     // QoS
     auto qos = rclcpp::QoS(10);
-    auto qos_sensor = rclcpp::SensorDataQoS();
 
-    // Publishers
-    imu_pub_ = create_publisher<sensor_msgs::msg::Imu>("/imu", qos_sensor);
-    mag_pub_ = create_publisher<sensor_msgs::msg::MagneticField>("/imu/mag", qos_sensor);
+    // Publishers — all reliable, as in the simulator: a subscription made the usual way (depth 10) gets
+    // nothing from a "best effort" publisher
+    imu_pub_ = create_publisher<sensor_msgs::msg::Imu>("/imu", qos);
+    mag_pub_ = create_publisher<sensor_msgs::msg::MagneticField>("/imu/mag", qos);
     battery_pub_ = create_publisher<sensor_msgs::msg::BatteryState>("/battery_state", qos);
     joint_pub_ = create_publisher<sensor_msgs::msg::JointState>("/joint_states", qos);
 
@@ -791,6 +809,9 @@ public:
       [this](std_msgs::msg::Float64::ConstSharedPtr m) { apply_tilt(m->data); }));
     subs_.push_back(create_subscription<nav_msgs::msg::Odometry>("/odom", qos,
       std::bind(&PhysicarDriverNode::odom_callback, this, _1)));
+    // Comes with every matched scan. /odom also comes without one, and then says speed 0.
+    subs_.push_back(create_subscription<nav_msgs::msg::Odometry>("/odom/laser", qos,
+      [this](nav_msgs::msg::Odometry::ConstSharedPtr) { scan_time_ = steady_now(); }));
 
 #if HAS_TELEOP_STATUS
     subs_.push_back(create_subscription<physicar_interfaces::msg::TeleopStatus>("/teleop/status", qos,
@@ -1001,7 +1022,9 @@ private:
 
     double predicted = actual + accel * FEEDBACK_LOOKAHEAD;
     double error = target_speed_ - predicted;
-    speed_adjust_ = std::clamp(error * FEEDBACK_P_GAIN, -FEEDBACK_MAX_ADJUST, FEEDBACK_MAX_ADJUST);
+    // No scan (start, LiDAR silent or unplugged): the speed was not measured, so nothing is corrected.
+    speed_adjust_ = (now_t - scan_time_ > FEEDBACK_TIMEOUT) ? 0.0
+      : std::clamp(error * FEEDBACK_P_GAIN, -FEEDBACK_MAX_ADJUST, FEEDBACK_MAX_ADJUST);
     servo_.set_throttle_speed(get_adjusted_speed(), current_voltage_);
   }
 
@@ -1064,10 +1087,17 @@ private:
       cal_.speed_gain = std::clamp(
         drive_safety::finite_or(get_parameter("speed_gain").as_double(), 1.0),
         CalibrationData::MIN_SPEED_GAIN, CalibrationData::MAX_SPEED_GAIN);
+      cal_.pan_gain = cal_.tilt_gain = 0;
       cal_.source = "yaml_params";
       RCLCPP_INFO(get_logger(), "Using ROS parameters for calibration");
     }
     apply_calibration();
+  }
+
+  // Gain in force: the robot's own value, else the ROS parameter
+  double camera_gain(const char * name, double own) {
+    return own > 0 ? own : CalibrationData::camera_gain_or(
+      get_parameter(name).as_double(), CalibrationData::DEFAULT_CAMERA_GAIN);
   }
 
   void apply_calibration(const std::string & move_to_center = "") {
@@ -1085,15 +1115,18 @@ private:
       ServoController::SERVO_CENTER + 30,
       ServoController::SERVO_CENTER);
 
+    // Servo degrees = wanted degrees / gain; the centre stays where it is
+    const double pan_gain = camera_gain("pan_gain", cal_.pan_gain);
+    const double tilt_gain = camera_gain("tilt_gain", cal_.tilt_gain);
     servo_.set_limits(ServoController::CH_PAN,
-      ServoController::SERVO_CENTER - MAX_PAN,
-      ServoController::SERVO_CENTER + MAX_PAN,
+      ServoController::SERVO_CENTER - MAX_PAN / pan_gain,
+      ServoController::SERVO_CENTER + MAX_PAN / pan_gain,
       ServoController::SERVO_CENTER);
     servo_.set_trim(ServoController::CH_PAN, cal_.pan_center);
 
     servo_.set_limits(ServoController::CH_TILT,
-      ServoController::SERVO_CENTER - MAX_TILT,
-      ServoController::SERVO_CENTER + MAX_TILT,
+      ServoController::SERVO_CENTER - MAX_TILT / tilt_gain,
+      ServoController::SERVO_CENTER + MAX_TILT / tilt_gain,
       ServoController::SERVO_CENTER);
     servo_.set_trim(ServoController::CH_TILT, -cal_.tilt_center);
 
@@ -1114,6 +1147,7 @@ private:
     RCLCPP_INFO(get_logger(), "  Steering: max=±%.0f°, center=%.1f°", MAX_STEERING, cal_.steering_center);
     RCLCPP_INFO(get_logger(), "  Speed gain: %.2f, reverse: %s",
       cal_.speed_gain, cal_.reverse_direction ? "true" : "false");
+    RCLCPP_INFO(get_logger(), "  Camera gain: pan %.3f, tilt %.3f", pan_gain, tilt_gain);
 
     publish_calibration_status();
   }
@@ -1174,6 +1208,21 @@ private:
       apply_calibration();
       resp->success = true;
       resp->message = "speed_gain set to " + std::to_string(g);
+    } else if (channel == "pan_gain" || channel == "tilt_gain") {
+      double g = req->max_value;
+      if (!(g >= CalibrationData::MIN_CAMERA_GAIN && g <= CalibrationData::MAX_CAMERA_GAIN)) {
+        resp->success = false;
+        resp->message = channel + " out of range [0.8, 1.1]";
+        resp->current_calibration_json = cal_.to_json();
+        return;
+      }
+      (channel == "pan_gain" ? cal_.pan_gain : cal_.tilt_gain) = g;
+      cal_.is_saved = false;
+      apply_calibration();
+      if (channel == "pan_gain") apply_pan(current_pan_);   // the camera moves at once
+      else apply_tilt(current_tilt_);
+      resp->success = true;
+      resp->message = channel + " set to " + std::to_string(g);
     } else if (channel == "steering" || channel == "pan" || channel == "tilt") {
       if (!validate(req->center_value, -15.0, 15.0)) {
         resp->success = false;
@@ -1243,6 +1292,8 @@ private:
     resp->tilt_center = cal_.tilt_center;
     resp->reverse_direction = cal_.reverse_direction;
     resp->speed_gain = cal_.speed_gain;
+    resp->pan_gain = camera_gain("pan_gain", cal_.pan_gain);
+    resp->tilt_gain = camera_gain("tilt_gain", cal_.tilt_gain);
     resp->source = cal_.source;
     resp->calibration_json = cal_.to_json();
   }
@@ -1274,13 +1325,17 @@ private:
     msg.header.frame_id = imu_frame_id_;
 
     // Remap IMU chip axes to vehicle body frame (X-fwd, Y-left, Z-up)
-    // SDK axes → ROS: x=-sdk_y, y=-sdk_x, z=sdk_z
-    msg.linear_acceleration.x = -imu.ay;
-    msg.linear_acceleration.y = -imu.ax;
-    msg.linear_acceleration.z =  imu.az;
-    msg.angular_velocity.x = -imu.gy;
-    msg.angular_velocity.y = -imu.gx;
+    // SDK axes → ROS: x=sdk_y, y=sdk_x, z=-sdk_z. Measured in drives: acceleration + on x when the car
+    // speeds up, + on y in a left curve, +9.8 on z at rest; gyro + on y when the nose goes down, + on z in
+    // a left curve. The same as in the simulator (REP 103, REP 145)
+    msg.linear_acceleration.x =  imu.ay;
+    msg.linear_acceleration.y =  imu.ax;
+    msg.linear_acceleration.z = -imu.az;
+    msg.angular_velocity.x =  imu.gy;
+    msg.angular_velocity.y =  imu.gx;
     msg.angular_velocity.z = -imu.gz;
+    // No orientation: all zero as in the simulator (a new message says w = 1), and marked so
+    msg.orientation.w = 0.0;
     msg.orientation_covariance[0] = -1.0;
     imu_pub_->publish(msg);
 
@@ -1389,6 +1444,7 @@ private:
   // ESC state
   double target_speed_ = 0, actual_speed_ = 0, speed_adjust_ = 0;
   double actual_speed_time_ = 0, prev_actual_speed_ = 0, prev_odom_time_ = 0;
+  double scan_time_ = 0;   // the last /odom/laser
   double current_voltage_ = 7.4;
   bool brake_active_ = false;
   double brake_start_time_ = 0.0;   // steady time the active brake began

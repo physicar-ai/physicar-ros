@@ -28,6 +28,12 @@ physicar_driver:
 
     # ESC per-car calibration gain (scales duty offset; 0.5 to 2.0, default 1.0)
     speed_gain: 1.0
+
+    # Camera pan / tilt gain: true degrees per servo degree (0.8 to 1.1), the same for all robots.
+    # Counts unless calibration.json holds a value of this robot's own
+    pan_gain: 0.95
+    tilt_gain: 0.95
+
     cmd_timeout: 1.0  # seconds a drive command stays valid without renewal (0 = never expire). Keep >= 2x the slowest publisher period
     brake_timeout: 3.0  # longest the active brake after a stop may last (s); then neutral even if odometry still reports motion. Keep longer than the longest real stop from 3 m/s (shorter = the car coasts instead of braking). 0 = no active brake
 
@@ -35,7 +41,7 @@ physicar_driver:
     wheel_radius: 0.0375        # meters (37.5mm wheel, 7.5cm diameter)
     wheelbase: 0.18             # meters (front-to-rear axle distance, measured)
     track_width: 0.16           # meters (left-right wheel centre distance, measured)
-    # steering_ratio is hardcoded in servo_controller.py (DEFAULT_STEERING_RATIO = 0.96)
+    # steering_ratio is hardcoded in physicar_driver_node.cpp (DEFAULT_STEERING_RATIO = 0.96)
 
 # RPLidar C1 Configuration
 rplidar_node:
@@ -55,6 +61,7 @@ rplidar_node:
 # 640x480: when high resolution is needed
 camera:  # node name = 'camera'
   ros__parameters:
+    frame_id: "camera_optical_frame"  # the pictures' frame in tf2, as in the simulator
     width: 640
     height: 480
     format: "BGR888"
@@ -86,7 +93,7 @@ camera:  # node name = 'camera'
     undistort.p1: -0.0021
     undistort.p2: -0.0009
     undistort.k3: -0.0445
-    # Distortion-correction strength: 0.0=off, 0.7=98° FOV (recommended), 1.0=full correction (79°)
+    # Distortion-correction strength: 0.0=off, 0.7=about 93° FOV (recommended), 1.0=full correction (79°)
     undistort.dist_scale: 0.7
     # Output resolution (0 = keep input resolution)
     undistort.out_width: 480
