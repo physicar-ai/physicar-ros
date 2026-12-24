@@ -104,6 +104,26 @@ check_disk_space() {
     return 0
 }
 
+# ── clock_from_web ───────────────────────────────────────
+# A Pi has no clock battery: after a long pause it starts in the past, and then
+# every web certificate is "not yet valid". chrony puts that right, but some
+# networks block the time servers. Until chrony is in step, take the date from
+# a web server's answer (asked without the certificate check, which a wrong
+# clock fails) when it is more than a minute off. A simulator has no chrony:
+# nothing happens there. Returns 0 when the clock was set.
+clock_from_web() {
+    chronyc -n tracking 2>/dev/null | grep -q 'Not synchronised' || return 1
+    local url date=""
+    for url in https://github.com https://api.physicar.ai; do
+        date=$(curl -skI --max-time 5 "$url" | tr -d '\r' | sed -n 's/^date: //Ip')
+        [[ -n "$date" ]] && date=$(date -d "$date" +%s 2>/dev/null) && break
+    done
+    [[ "$date" =~ ^[0-9]+$ ]] || return 1
+    (( date - $(date +%s) > 60 || $(date +%s) - date > 60 )) || return 1
+    sudo -n date -s "@$date" >/dev/null 2>&1 || return 1
+    log "no time server answers yet: clock set by the answer of $url"
+}
+
 # ── fetch_tags ───────────────────────────────────────────
 # git fsyncs pack files only by default: a power cut in the seconds after a
 # fetch can leave empty loose objects or refs, and every later fetch fails on
@@ -111,8 +131,12 @@ check_disk_space() {
 # objects and empty ref files (never valid) and try once more.
 # usage: fetch_tags <timeout> [more fetch args]
 fetch_tags() {
-    local t="$1"; shift
-    timeout "$t" git -c gc.auto=0 -c core.fsync=all -C "$REPO_DIR" fetch --tags "$@" 2>/dev/null && return 0
+    local t="$1" err; shift
+    err=$(timeout "$t" git -c gc.auto=0 -c core.fsync=all -C "$REPO_DIR" fetch --tags "$@" 2>&1 >/dev/null) && return 0
+    # GitHub answers, but its certificate is refused: a wrong clock. Set it and fetch again.
+    if [[ "$err" == *certificate* ]] && clock_from_web; then
+        timeout "$t" git -c gc.auto=0 -c core.fsync=all -C "$REPO_DIR" fetch --tags "$@" 2>/dev/null && return 0
+    fi
     local git_dir empties
     git_dir=$(resolve_git_dir) || return 1
     empties=$(find "$git_dir/objects" -path "$git_dir/objects/[0-9a-f][0-9a-f]/*" -type f -empty 2>/dev/null; \
@@ -620,6 +644,7 @@ while true; do
     # install.bak for the whole build (real incident 2026-09-05: cloud sims
     # crash-looped on "cannot import name 'racing'"). The checkout+build
     # pair runs synchronously at boot (--boot), before anything launches.
+    clock_from_web   # also after a network that was joined later than the start
     if update_available; then
         log "update available — applies at next boot"
     fi

@@ -32,7 +32,9 @@ sudo bash /opt/physicar/src/physicar-ros/deploy/install-sim.sh
 Run it inside `tmux` (on the image) so an SSH hiccup cannot kill the installer.
 
 ```bash
-sudo apt-get update && sudo apt-get install -y git
+sudo apt-get update && sudo apt-get install -y git curl
+# A fresh card starts with the date of its image, and git refuses GitHub's certificate until the date is right.
+d=$(curl -skI https://github.com | tr -d '\r' | grep -i '^date:') && sudo date -s "${d#*: }"
 sudo mkdir -p /opt/physicar/src && sudo chown -R physicar:physicar /opt/physicar
 sudo -u physicar git clone https://github.com/physicar-ai/physicar-ros.git /opt/physicar/src/physicar-ros
 sudo bash /opt/physicar/src/physicar-ros/deploy/install-real.sh

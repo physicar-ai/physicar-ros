@@ -894,7 +894,9 @@ body:not(.sim-mode) #divider2{display:none}
   // box around the last press, can be scrolled.
   onFrame('frame-myapp', (win, doc) => {
     let keys = true;   // until its own script files are read
-    Promise.all([...doc.scripts].filter(x => x.src && new URL(x.src).origin === location.origin)
+    // On a simulator the gateway adds a script of its own to every page (/__monitor.js): it hears keys, but it is not the student's.
+    const own = (url) => url.origin === location.origin && url.pathname !== '/__monitor.js';
+    Promise.all([...doc.scripts].filter(x => x.src && own(new URL(x.src)))
       .map(x => fetch(x.src).then(r => r.text()))).then(files => {
         keys = /key(is)?(down|up|press)|<script[^>]+module[^]*\bimport\b/i.test(doc.documentElement.outerHTML + files.join());
       }, () => {});
