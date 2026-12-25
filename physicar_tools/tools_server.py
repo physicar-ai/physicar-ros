@@ -428,6 +428,7 @@ async def poll_wakes(session: str, wait: float = 0.0):
 def reload_server():
     """Fresh interpreter: picks up new libraries and replaced model weights and
     frees everything the old modules held. The supervisor respawns us."""
+    getattr(sys.modules.get("pcdrive"), "cut", lambda how: None)("cut")   # the car must not drive on without the program that looks where it goes
     threading.Timer(0.3, lambda: os._exit(0)).start()
     return {"ok": True, "restarting": True}
 

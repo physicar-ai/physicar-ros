@@ -165,19 +165,15 @@ def generate_launch_description():
     # Topic Watchdog (sim mode)
     # Monitors /odom/laser — if laser_odom gets stuck after a Gazebo world switch
     # (sim time backward jump), kills it so respawn=True restarts it fresh.
-    topic_watchdog = TimerAction(
-        period=10.0,
-        actions=[
-            Node(
-                package='physicar_bringup',
-                executable='topic_watchdog_node',
-                name='topic_watchdog',
-                output='screen',
-                parameters=[{'mode': 'sim'}],
-                respawn=True,
-                respawn_delay=5.0,
-            )
-        ]
+    # Started with the others: it notices the jump only when it has seen the old world's time.
+    topic_watchdog = Node(
+        package='physicar_bringup',
+        executable='topic_watchdog_node',
+        name='topic_watchdog',
+        output='screen',
+        parameters=[{'mode': 'sim'}],
+        respawn=True,
+        respawn_delay=5.0,
     )
 
     # A missing executable aborts the ENTIRE launch during startup (respawn

@@ -162,6 +162,8 @@
             
             if (tab === 'calibration') {
                 loadCalibration();
+            } else if (tab === 'sn') {
+                loadSerial();
             }
 
             // Open joy live SSE only while joystick tab is visible.
@@ -574,6 +576,7 @@
                     loadInternetStatus();
                 } else if (panel === 'settings') {
                     loadCalibration();
+                    loadSerial();
                 }
             };
         });
@@ -969,37 +972,35 @@
         }
 
         // ─────────────────────────────────────────────────────────────────────
-        // Serial Number (S/N) — sha256(rpi-serial)[:16]
+        // Settings > S/N: the values and a QR code with the same as text (GET /kiosk/sn).
+        // Read when Settings or the tab is opened, and when a calibration changes
+        // while the tab is open (made elsewhere, or still on its way to the driver).
         // ─────────────────────────────────────────────────────────────────────
-        let robotSerial = '';
-        let _kioskQrInst = null;
         async function loadSerial() {
-            const valEl = document.getElementById('kiosk-sn-value');
-            const qrEl = document.getElementById('kiosk-sn-qr');
-            if (!valEl || !qrEl) return;
-            if (!robotSerial) {
-                try {
-                    const r = await fetch('/info');
-                    const d = await r.json();
-                    robotSerial = d.serial || '';
-                } catch { robotSerial = ''; }
-            }
-            valEl.textContent = robotSerial || '(unavailable)';
-            if (robotSerial && typeof QRCode !== 'undefined' && !qrEl.firstChild) {
-                try {
-                    _kioskQrInst = new QRCode(qrEl, {
-                        text: robotSerial,
-                        width: 220,
-                        height: 220,
-                        colorDark: '#000000',
-                        colorLight: '#ffffff',
-                        correctLevel: QRCode.CorrectLevel.M,
-                    });
-                } catch (e) { qrEl.textContent = 'QR error'; }
-            }
+            let sn;
+            try { sn = await (await fetch('/kiosk/sn')).json(); } catch { return; }
+            document.getElementById('kiosk-sn-value').textContent = sn.serial || '(unavailable)';
+            document.getElementById('kiosk-sn-wifi').textContent = sn.wifi_mac || '—';
+            document.getElementById('kiosk-sn-lan').textContent = sn.lan_mac || '—';
+            const box = document.getElementById('kiosk-sn-qr');
+            box.textContent = '';
+            if (!sn.text) return;
+            // Drawn here, not by the library: whole screen pixels per module, and
+            // the four modules of white around the code that readers ask for
+            const qr = new QRCode(document.createElement('div'), {
+                text: sn.text, width: 1, height: 1, correctLevel: QRCode.CorrectLevel.L,
+            })._oQRCode;
+            const count = qr.getModuleCount(), px = Math.floor(318 / (count + 8));
+            const canvas = document.createElement('canvas'), g = canvas.getContext('2d');
+            canvas.width = canvas.height = (count + 8) * px;
+            g.fillStyle = '#fff';
+            g.fillRect(0, 0, canvas.width, canvas.height);
+            g.fillStyle = '#000';
+            for (let row = 0; row < count; row++)
+                for (let col = 0; col < count; col++)
+                    if (qr.isDark(row, col)) g.fillRect((col + 4) * px, (row + 4) * px, px, px);
+            box.appendChild(canvas);
         }
-        async function copySerialKiosk() { /* removed */ }
-        window.copySerialKiosk = copySerialKiosk;
         
         document.getElementById('btn-toggle-pw').onclick = () => {
             passwordVisible = !passwordVisible;
@@ -1044,6 +1045,7 @@
                     if (d && d.success) {
                         calibrationData = d;
                         updateCalibrationUI();
+                        if (document.getElementById('settab-sn').classList.contains('active')) loadSerial();
                     }
                 } catch {}
             });
@@ -1133,7 +1135,6 @@
         loadPassword();
         loadCalibration();
         startCalibrationStream();
-        loadSerial();
         startBatteryMonitor();
         renderKeyboard();
 

@@ -563,32 +563,22 @@
 /* Kiosk Settings: change-password form */
 .kiosk-pw-hint { font-size: 0.85rem; color: #888; margin-top: 8px; }
 
-/* Kiosk Settings: S/N panel */
+/* Kiosk Settings: S/N panel — the values on the left, the QR code on the right.
+   17 characters of 26px monospace are 266px wide; the QR code is at most 318px,
+   and the block is as high as that one: nothing moves when the code comes. */
 #settab-sn .sn-block {
-    display: flex; flex-direction: column; align-items: center;
-    gap: 16px; padding: 12px 8px;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; height: 332px; padding: 14px 0 0 4px;
 }
+#settab-sn .sn-label { font-size: 1.05rem; color: #aaa; margin: 26px 0 4px; }
+#settab-sn .sn-label:first-child { margin-top: 0; }
 #settab-sn .sn-value {
     font-family: 'SF Mono', 'Consolas', monospace;
-    font-size: 1.8rem; letter-spacing: 3px;
-    color: #fff;
-    background: rgba(255,255,255,0.06);
-    border: 1px solid rgba(255,255,255,0.15);
-    border-radius: 12px;
-    padding: 14px 20px;
-    user-select: all;
-    text-align: center;
-    width: 100%; max-width: 460px; box-sizing: border-box;
+    font-size: 26px; line-height: 1.2; color: #fff;
+    white-space: nowrap; user-select: all;
 }
-#settab-sn .btn-pw-change { margin-top: 0; }
-#settab-sn .sn-qr {
-    background: #fff;
-    border-radius: 12px;
-    padding: 14px;
-    line-height: 0;
-}
-#settab-sn .sn-qr img, #settab-sn .sn-qr canvas { display: block; }
-#settab-sn .sn-qr table { border-collapse: collapse; }
+#settab-sn .sn-qr { flex: none; }
+#settab-sn .sn-qr canvas { display: block; border-radius: 12px; }
 
 /* Settings > Password panel: no card wrapper, just centered value + change button */
 .pw-panel { padding: 24px 8px; text-align: center; }

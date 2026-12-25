@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
 from physicar_webserver.ros_bridge import get_ros_bridge
+from physicar_webserver.routers.info import _get_serial
 
 router = APIRouter()
 
@@ -154,6 +155,80 @@ async def save_view(view: dict[str, str]):
     except OSError as e:
         raise HTTPException(status_code=500, detail=str(e))
     return {"success": True}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Settings > S/N
+# ─────────────────────────────────────────────────────────────────────────────
+# The QR code there is plain text, one fact per line: "S/N 3f9a…", "WiFi MAC 2c:…".
+# A phone shows it as it is, and a program can read the same lines: the words stay
+# as they are, a new fact is a new line at the end (a reader passes over a line it
+# does not know), and what is not known gets no line.
+# Everything is read from files: it is there without a network and while the driver
+# is not up, and a calibration is in its file before the driver says "saved".
+
+_NET = Path("/sys/class/net")
+_SRC = Path("/opt/physicar/src")
+_CALIBRATION_FILE = Path("/opt/physicar/userdata/calibration.json")
+
+
+def _mac(iface: str) -> str:
+    """The interface's own address, '' if it cannot be told.
+
+    Not `nmcli` or /network/info: NetworkManager can be set to give wlan0 another
+    address than the radio's own. A random one has the "local" bit.
+    """
+    for name in ("phy80211/macaddress", "address"):
+        try:
+            mac = (_NET / iface / name).read_text().strip().lower()
+        except OSError:
+            continue
+        if (re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac) and mac != "00:00:00:00:00:00"
+                and not int(mac[1], 16) & 2):
+            return mac
+    return ""
+
+
+def _software() -> str:
+    """The VERSION file of the robot software's checkout."""
+    for file in sorted(_SRC.glob("*-ros/VERSION")):
+        try:
+            return file.read_text().strip()
+        except OSError:
+            continue
+    return ""
+
+
+def _calibration_text() -> str:
+    """The saved values of the Calibration tab, in its order and words, without
+    those that are still the factory's.
+
+    '' without a file (nobody has calibrated since the card was written): a
+    reader must not take factory values for this robot's own.
+    """
+    try:
+        cal = json.loads(_CALIBRATION_FILE.read_text())
+        center = {k: float(cal.get(k + "_center", 0)) for k in ("steering", "pan", "tilt")}
+        speed = float(cal.get("speed_gain", cal.get("esc_gain", 1)))
+        gains = [float(cal.get(k, 0)) for k in ("pan_gain", "tilt_gain")]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return ""
+    parts = ["Reverse on"] if cal.get("reverse_direction") is True else []
+    if round(speed, 2) != 1:
+        parts.append(f"Speed {speed:.2f}")
+    parts += [f"{k.capitalize()} {round(v, 1):g}" for k, v in center.items() if round(v, 1)]
+    if any(gains):   # how far the head turns, percent, pan/tilt: on no screen, only for whoever restores it
+        parts.append("G" + "/".join(f"{g * 100:.0f}" if g else "-" for g in gains))
+    return ", ".join(parts) or "default"
+
+
+@router.get("/kiosk/sn")
+async def get_sn():
+    """What Settings > S/N shows, and the text of its QR code."""
+    sn = {"serial": _get_serial(), "wifi_mac": _mac("wlan0"), "lan_mac": _mac("eth0")}
+    lines = [("S/N", sn["serial"]), ("WiFi MAC", sn["wifi_mac"]), ("LAN MAC", sn["lan_mac"]),
+             ("Software", _software()), ("Calibration", _calibration_text())]
+    return {**sn, "text": "\n".join(f"{k} {v}" for k, v in lines if v) if sn["serial"] else ""}
 
 
 # ─────────────────────────────────────────────────────────────────────────────

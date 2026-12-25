@@ -91,7 +91,7 @@ def redeem(wake_id, note=""):
             _redeemed[wid] = time.time()
     if not t:
         return False
-    msg = t["message"] + ((" — " + str(note)[:500]) if note else "")
+    msg = t["message"] + ((" — " + str(note)[:1500]) if note else "")
     return _enqueue(t["session"], msg, wid)   # id included — the LLM knows which reservation fired
 
 

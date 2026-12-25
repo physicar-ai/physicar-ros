@@ -18,8 +18,9 @@ doubles as a reference:
       {"type": "image", "mime": ..., "base64": ...}
 
 Admin-ish endpoints are intentionally left out — a chat has no business
-calling them. Stopping the car is robot_speed(value=0) (or the duration
-auto-stop).
+calling them. robot_drive has no endpoint of its own: it drives whole ways
+(pcdrive.py) over /speed, /steering, /states, /lidar and /camera. Stopping the
+car is robot_speed(value=0).
 """
 import base64
 import http.client
@@ -29,6 +30,7 @@ import os
 import re
 import select
 import subprocess
+import sys
 import threading
 import time
 
@@ -112,6 +114,9 @@ def odom_reset():
     simulator does it by itself after Reset Positions and after the car is moved
     in the 3D view. The next /odom reflects it within ~0.1 s.
     """
+    ways = _ways()
+    if ways:
+        ways.forget()
     r = requests.post("http://localhost/odom/reset", timeout=15)
     r.raise_for_status()
     tool_call_output_contents = [
@@ -164,9 +169,10 @@ def info():
     """GET /info — what this machine is, as short text: mode (sim | real), the kit
     generation (number + key, e.g. 1 / physicar), the robot software version (the
     VERSION file of /opt/physicar/src/<key>-ros), the hardware, software and
-    physical summary, and the serial. Answer "what generation / version / mode is
-    this?" from it — the System tab shows the same values. Not /info's own
-    `version`/`api_version` fields: those are static API labels.
+    physical summary, the serial, and on the real robot its Wi-Fi and LAN MAC
+    address. Answer "what generation / version / mode is this?" from it — the
+    System tab shows the same values. Not /info's own `version`/`api_version`
+    fields: those are static API labels.
     """
     r = requests.get("http://localhost/info", timeout=10)
     r.raise_for_status()
@@ -183,6 +189,10 @@ def info():
         "physical: " + _kv(d.get("physical")),
         "serial: " + (d.get("serial") or "-"),
     ]
+    r = requests.get("http://localhost/kiosk/sn", timeout=10)
+    if r.status_code == 200:   # the simulator has none
+        d = r.json()
+        lines += ["wifi mac: " + (d["wifi_mac"] or "-"), "lan mac: " + (d["lan_mac"] or "-")]
     tool_call_output_contents = [
         {"type": "text", "text": "\n".join(lines)},
     ]
@@ -299,7 +309,7 @@ def camera(
     """GET /camera — capture a JPEG from the front camera so you can SEE it. Aim
     first with robot_camera_pan/robot_camera_tilt if needed. With around=true
     it answers "where are you" and "what is around you" in one call, while the
-    car stands. Look before you answer or drive.
+    car stands. Look before you answer.
     """
     def picture():
         r = requests.get("http://localhost/camera", params={"width": width, "height": height}, timeout=10)
@@ -452,6 +462,8 @@ def _follow(conn, drive, call):
             drive.read()
         resp = conn.getresponse()
         status, text = resp.status, resp.read().decode("utf-8", "replace")
+    except (OSError, http.client.HTTPException):
+        status, text = 0, ""   # the web server went away: said below
     finally:
         conn.close()
         with _newest_lock:
@@ -461,21 +473,29 @@ def _follow(conn, drive, call):
         d = json.loads(text)
     except ValueError:
         d = None
+    if not isinstance(d, dict):   # nothing, or a page of the proxy
+        raise RuntimeError("the robot's Web API did not answer (the robot software may be restarting) - try again in a little while")
     if status >= 400:
         raise RuntimeError("POST /speed answered {}: {}".format(status, text[:500]))
-    if not isinstance(d, dict):
-        raise RuntimeError("the robot's Web API did not answer (the robot software may be restarting) - try again in a little while")
     if not d.get("success"):
         raise RuntimeError("the robot did not take the speed command: " + text[:500])
     return text, d.get("message")
 
 
 def _follow_and_wake(conn, drive, call, wid):
-    """Daemon thread of a wait=false drive. The wake fires only when the drive ended by itself."""
+    """Daemon thread of a wait=false drive. The wake fires when the drive ended by itself or something else took the car
+    over, not after a Stop or a newer command of this tool."""
     report = None
     try:
-        if _follow(conn, drive, call)[1] == "stopped" and wid:
+        how = _follow(conn, drive, call)[1]
+        if wid and how == "stopped":
             report = drive.report()
+        elif wid:
+            time.sleep(0.5)   # a Stop is one 0, a program sends its speed again and again
+            if requests.get("http://localhost/states?include=cmd", timeout=5).json()["cmd"]["speed"] and _newest["call"] == call:
+                programs = _programs()
+                report = "Another speed command (the app, a program, a custom tool) took the car over after {:.2f} m and drives it now.{}".format(
+                    abs(drive.way), " The user's programs that run now: {}.".format(programs) if programs else "")
     except Exception:
         pass
     if wid:
@@ -490,8 +510,6 @@ def _timed_drive(value, duration, wait, notify):
     """robot_speed with a duration, or without one a new speed for the timed drive that runs. POST /speed {value,
     duration} goes out on its own connection: the server keeps the drive alive and stops it at the end even when nobody
     waits for the answer (physicar_webserver routers/hw.py)."""
-    if not math.isfinite(value):
-        raise ValueError("value must be a finite number")
     drive = None
     if duration is None:   # the way that is left stays, not the time: "faster" must not drive farther than was free
         old, left = _newest["drive"], 0.0
@@ -537,49 +555,111 @@ def _timed_drive(value, duration, wait, notify):
     return [{"type": "text", "text": text}, {"type": "text", "text": drive.report(cut)}]
 
 
+def _ways():
+    """pcdrive, once robot_drive has loaded it whole: a Stop must not wait for that."""
+    loaded = sys.modules.get("pcdrive")
+    return loaded if hasattr(loaded, "faster") else None
+
+
+def drive(
+    steps: Annotated[str, Field(description="""The steps in order, with commas between them, e.g. "back 0.4, past, go".
+forward 1, back 0.5: metres.
+left 90, right 45: turns the car by so many degrees on a circle 1 m across, back and forth where there is little room.
+uturn: faces the other way, over the side with more room.
+until 0.3: straight on, stops 0.3 m before whatever stands ahead, a wall too.
+toward 24: turns to what stands at 24 degrees now (0 = ahead, + = left, as in robot_lidar), e.g. "toward 24, until 0.3".
+past: goes round the thing ahead and stands behind it on its old line; past left, past right: on that side of it.
+go: keeps going until something is in the way, along the road or line on the floor if it stands on one, else straight on. It knows no stop line, sign or traffic light.
+line 1: one round on that road or line.
+wall 1: one round along the wall or fence, the nearer one; wall left 1, wall right 1: the one on that side.
+home: back to where this way began; as the first step: to where the last one began.
+wait 2: stands for 2 s.""")],
+    speed: Annotated[float, Field(description="m/s, 0.3 to 3. Default 0.3: slow, the lowest speed that every car really drives.")] = None,
+    **panel
+):
+    """Drive the car: ONE call for the whole way the user asked for, as a list of
+    steps. The car drives them one after the other, measures on the way (odometry,
+    gyro, LiDAR), puts right in the next step what one step missed, and stops by
+    itself before anything the LiDAR sees; that looks 18 cm above the floor: what is
+    lower, and an edge (a table, stairs), it does not see. Not one call for each move.
+    "turn round": "uturn"
+    "up to 30 cm before the box": look where it is (robot_camera); straight ahead
+    "until 0.3", else "toward 24, until 0.3"
+    "behind the box": "past"
+    "it bumped, back off and go on": "back 0.4, past, go"
+    "go on", after it has stopped before a thing: "back 0.4, past, go"
+    "let's go, keep going": "go"
+    "a figure eight": "left 360, right 360"
+    "once along the fence": "wall 1"
+    "a circle and back to the start": "left 360, home"
+    The answer says what the car really did, step by step. A way of more than about
+    5 s goes on by itself: the call returns at once, and a message with the result
+    wakes you when it has ended. While it drives: stop = robot_speed(value=0),
+    faster or slower = robot_speed(value=0.5).
+    """
+    since = None
+    if str(steps or "").strip():   # a robot that does not answer says so at once; a Stop from here on ends the way, also while pcdrive loads (seconds on a busy computer)
+        try:
+            r = requests.get("http://localhost/states?include=cmd", timeout=5)
+            r.raise_for_status()
+            since = r.json()["cmd"].get("speed_seq")
+        except requests.RequestException:
+            return [{"type": "text", "text": "Not driven: the robot's Web API does not answer (the robot software may be busy or restarting)."}]
+    import pcdrive
+    # panel: what the PhysiCar panel adds and the model does not see: hold = seconds that a voice session may wait for the end
+    hold = float(panel.pop("hold", pcdrive.HOLD))
+    if panel:
+        raise TypeError("unknown argument: {}. The whole way stands in steps".format(", ".join(panel)))
+    return [{"type": "text", "text": pcdrive.start(steps, speed, {"free": _free, "way": _way, "programs": _programs, "take_over": _take_over}, hold, since)}]
+
+
 def speed(
     value: Annotated[float, Field(description="Speed in m/s (-3..3, +=forward). 0 stops the robot. Omit to read the current speed.")] = None,
-    duration: Annotated[float, Field(description="Seconds to keep the command alive, up to 600 (with value only). The server publishes 0 at the end and this call BLOCKS until the car stands (unless wait=false).")] = None,
-    wait: Annotated[bool, Field(description="With duration: true (default) = this call returns when the drive has ended; false = it returns at once and the robot keeps driving. With wait=false and no duration while a timed drive runs: change its speed; the way that is left stays the same (faster = it ends sooner).")] = True,
-    notify: Annotated[bool, Field(description="With wait=false: wake this chat when the drive ends by itself (not when a newer command, Stop or the end of a voice session replaced it).")] = False,
+    duration: Annotated[float, Field(description="Seconds, up to 600: a drive by time. The server publishes 0 at the end. Omit to change the speed of the drive that runs.")] = None,
+    wait: Annotated[bool, Field(description="With duration: true (default) = this call returns when the drive has ended; false = it returns at once and the robot keeps driving.")] = True,
+    notify: Annotated[bool, Field(description="With wait=false: wake this chat when the drive ends by itself or something else takes the car over (not after your own next command, Stop or the end of a voice session).")] = False,
 ):
-    """Speed in m/s. Without value: GET /speed reads the current speed. With
-    value: POST /speed {value, duration?} — WITHOUT duration the command
-    expires after ~1s (safety watchdog) unless renewed; WITH duration the
-    server keeps it alive, stops at the end, and the call returns when the car
-    stands. The answer then says how far it really went and how much it turned
-    (measured), or that it did not move, and what is free ahead and behind now:
-    correct or chain the next action from that.
-    e.g. forward 2s then look: robot_speed(value=1, duration=2) →
-    robot_camera() · emergency stop: robot_speed(value=0).
-    Long drive without holding the conversation:
-    robot_speed(value=0.3, duration=20, wait=false) returns at once;
-    "faster" while it drives: robot_speed(value=0.5, wait=false) (it still ends
-    at the same place, sooner); stop: robot_speed(value=0).
+    """The brake and the raw speed, in m/s. Stop the car, whatever drives it:
+    robot_speed(value=0). "Faster", "slower" while a drive runs:
+    robot_speed(value=0.5); it still ends at the same place. A drive with value and
+    duration is blind, by time, with the steering as it stands, and nothing stops it
+    before a wall. The call returns when that drive has ended (wait=false: at once)
+    and says how far the car really went. Without a duration it only changes a drive
+    that runs: a standing car stays where it is. Without value: the current speed.
     """
+    ways = _ways()
     if value is None:
         if duration is not None:
             raise RuntimeError("duration requires value")
         r = requests.get("http://localhost/speed", timeout=10)
         r.raise_for_status()
         return [{"type": "text", "text": r.text or "ok"}]
-    value = float(value)
-    wait = wait not in (False, 0, "false", "False", "0")
-    if value and (duration is not None or not wait):
-        return _timed_drive(value, duration, wait, notify in (True, 1, "true", "True", "1"))
+    value, notify = float(value), notify in (True, 1, "true", "True", "1")
+    if not math.isfinite(value):
+        raise ValueError("value must be a finite number")
+    if value and duration is None:
+        text = ways.faster(value) if ways else None
+        if text is None and _newest["drive"]:
+            return _timed_drive(value, None, False, notify)
+        if text is None:
+            programs = _programs()
+            text = "No drive is running, so there is no speed to change: {}. A drive by time needs a duration.".format(
+                "the user's programs that run now may drive the car ({})".format(programs) if programs else "the car still stands")
+        return [{"type": "text", "text": text}]
+    way = ways.cut("taken" if value else "cut") if ways else None   # before the command, so that nothing of robot_drive follows it
+    if value:
+        if way:
+            way.over.wait(2)
+        return _timed_drive(value, duration, wait not in (False, 0, "false", "False", "0"), notify)
     drive = _newest["drive"]
     _take_over()
-    r = requests.post("http://localhost/speed", json={"value": value}, timeout=15)
+    r = requests.post("http://localhost/speed", json={"value": 0.0}, timeout=15)
     r.raise_for_status()
-    tool_call_output_contents = [
-        {"type": "text", "text": r.text or "ok"},
-    ]
-    if value == 0:   # said is not done: another program may drive on
-        tool_call_output_contents.append({"type": "text", "text": (drive or _Drive()).report(cut="")})
-    else:
-        tool_call_output_contents.append({"type": "text", "text": (
-            "Without a duration the car stops by itself after about 1 s. To drive on give one: metres free ahead / speed.")})
-    return tool_call_output_contents
+    if way:
+        way.robot.seq += 1   # our own Stop: it does not end the next order
+        way.over.wait(3)   # it counts how far the car rolls on
+    # said is not done: another program may drive on
+    return [{"type": "text", "text": r.text or "ok"}, {"type": "text", "text": way.result() if way else (drive or _Drive()).report(cut="")}]
 
 
 def steering(

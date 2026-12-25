@@ -452,6 +452,7 @@ class StateManager:
             "steering": 0.0,
             "pan": 0.0,
             "tilt": 0.0,
+            "speed_seq": 0,      # speed commands so far, from whomever: a program that sees more than its own has been overruled, by a Stop too
         }
         self._cmd_lock = threading.Lock()
 

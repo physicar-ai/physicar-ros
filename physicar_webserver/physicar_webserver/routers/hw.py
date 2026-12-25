@@ -476,6 +476,7 @@ _drive_gen = {"speed": 0, "steering": 0}
 def _bump_speed_gen() -> int:
     global _speed_gen
     _speed_gen += 1
+    get_state_manager().update_cmd_state(speed_seq=_speed_gen)
     return _speed_gen
 
 

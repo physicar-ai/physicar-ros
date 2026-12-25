@@ -20,8 +20,7 @@ def sleep(
     """Wait for a given duration. Use between tool calls to create timed
     sequences. e.g. look left, wait 1s, look right:
     robot_camera_pan(value=0.5) → utils_sleep(1) →
-    robot_camera_pan(value=-0.5). For driving, prefer robot_speed's duration
-    parameter (auto-stop).
+    robot_camera_pan(value=-0.5).
     """
     sec = max(0.1, min(60.0, float(seconds or 1)))
     time.sleep(sec)
