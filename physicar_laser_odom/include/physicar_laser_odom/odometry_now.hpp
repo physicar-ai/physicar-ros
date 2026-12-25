@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-PhysiCar-Community-1.0
-// Copyright (c) 2026 AICASTLE Inc.
+// Copyright (c) 2026 AI Castle Inc.
 // Licensed under the PhysiCar Community License 1.0 (see LICENSE).
 
 #pragma once
@@ -37,11 +37,11 @@ class OdometryNow {
     const double turn = gyro_.covers(at_, now) ? gyro_.turned(now) - gyro_.turned(at_) : going_.yaw * std::min(dt, 0.5);
     const double c = std::cos(0.5 * turn), s = std::sin(0.5 * turn);
     pose = from_.compose(Pose2D{(c * going_.x - s * going_.y) * dt, (s * going_.x + c * going_.y) * dt, turn});
-    if (dt > GyroTurn::MEMORY - 0.1) {  // no scan for so long (nothing in reach of the LiDAR): the place stays, the
-                                        // gyro still turns it
+    if (dt > 1.9) {  // no scan for so long (nothing in reach of the LiDAR): the place stays, the gyro still turns it
       from_ = pose;
       at_ = now;
       going_ = Pose2D{};
+      speed.x = speed.y = 0;
     }
   }
 

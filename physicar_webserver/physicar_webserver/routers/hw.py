@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 #
 # SPDX-License-Identifier: LicenseRef-PhysiCar-Community-1.0
-# Copyright (c) 2026 AICASTLE Inc.
+# Copyright (c) 2026 AI Castle Inc.
 # Licensed under the PhysiCar Community License 1.0 (see LICENSE).
 
 """
@@ -16,7 +16,6 @@ All GET endpoints support:
 """
 
 import asyncio
-import base64
 import json
 import math
 from typing import Optional
@@ -165,7 +164,7 @@ async def get_speed(
         )
 
     # Prefer measured (odom) — prevents stale command values from showing
-    # "driving" after the driver watchdog stopped the car. Fall back to the command value until odom exists.
+    # "driving" after the driver watchdog stopped the car. Fall back to the command value while there is no odom.
     data = sm.get_once("odom")
     if data is None:
         return sm.get_cmd_state()["speed"]
@@ -347,10 +346,12 @@ async def get_camera(
                         headers={"Cache-Control": "no-cache"})
     
     if _wants_stream(request, stream):
+        # Safari ends a fetch() of the multipart type at once: the app's page asks for the same bytes without that name
+        plain = "application/octet-stream" in request.headers.get("accept", "")
         return StreamingResponse(
             sm.stream_camera_mjpeg(width, height),
-            media_type="multipart/x-mixed-replace; boundary=frame",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            media_type="application/octet-stream" if plain else "multipart/x-mixed-replace; boundary=frame",
+            headers={"Cache-Control": "no-store" if plain else "no-cache", "X-Accel-Buffering": "no"},
         )
     
     loop = asyncio.get_running_loop()

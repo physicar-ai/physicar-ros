@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 #
 # SPDX-License-Identifier: LicenseRef-PhysiCar-Community-1.0
-# Copyright (c) 2026 AICASTLE Inc.
+# Copyright (c) 2026 AI Castle Inc.
 # Licensed under the PhysiCar Community License 1.0 (see LICENSE).
 
 """
@@ -154,12 +154,15 @@ def main(args=None):
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
+    except Exception:
+        if rclpy.ok():   # an ordinary stop takes ROS away under spin(): no crash
+            raise
     finally:
         node.get_logger().info('Shutting down...')
         node.shutdown_server()
         get_ros_bridge().shutdown()
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':

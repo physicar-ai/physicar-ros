@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 #
 # SPDX-License-Identifier: LicenseRef-PhysiCar-Community-1.0
-# Copyright (c) 2026 AICASTLE Inc.
+# Copyright (c) 2026 AI Castle Inc.
 # Licensed under the PhysiCar Community License 1.0 (see LICENSE).
 
 """
@@ -144,6 +144,19 @@ async def _watch_myapp_port():
         await asyncio.sleep(0.25)
 
 
+async def _center_simulated_car():
+    """The robot's driver turns wheels and camera to the middle when it starts. The simulator is
+    no part of this software and keeps them as they were before a Restart, while the app says 0:
+    once it listens, it is told what the app says."""
+    bridge = get_ros_bridge()
+    while not bridge.steering_and_camera_connected():
+        await asyncio.sleep(0.1)
+    now = state_manager.get_cmd_state()
+    bridge.publish_steering(now["steering"])
+    bridge.publish_pan(now["pan"])
+    bridge.publish_tilt(now["tilt"])
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan - initialize state manager with ROS bridge."""
@@ -162,11 +175,14 @@ async def lifespan(app: FastAPI):
         else:
             print("[PhysiCar API] WARNING: ROS Bridge failed to initialize")
 
-    myapp_watch = asyncio.create_task(_watch_myapp_port())
+    tasks = [asyncio.create_task(_watch_myapp_port())]
+    if _is_sim_mode() and bridge.is_ready:
+        tasks.append(asyncio.create_task(_center_simulated_car()))
 
     yield
 
-    myapp_watch.cancel()
+    for task in tasks:
+        task.cancel()
     
     # Shutdown - Cleanup ROS bridge (only if we created it)
     if not getattr(bridge, '_external_node', False):
@@ -351,7 +367,7 @@ app.add_middleware(SimBlockMiddleware)
 
 # GZipMiddleware REMOVED — it buffers StreamingResponse chunks internally,
 # causing massive latency for real-time SSE and MJPEG streams.
-# nginx handles gzip compression for static/JSON responses instead.
+# On a robot nothing here is compressed; for a simulator its gateway does it.
 
 # Include routers
 app.include_router(health.router, tags=["Health"])

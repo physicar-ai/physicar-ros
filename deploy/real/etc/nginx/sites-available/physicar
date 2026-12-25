@@ -356,10 +356,7 @@ server {
 
     # ── code-server (/) ──
     # Root serves code-server; the PhysiCar app lives on the explicit
-    # prefixes below. Legacy /code URLs redirect to the new root.
-
-    location = /code { return 302 /$is_args$args; }
-    location /code/  { return 302 /$is_args$args; }
+    # prefixes below.
 
     location = / {
         if ($auth_ok = 0) {
@@ -425,6 +422,9 @@ server {
             return 302 /login?next=$uri;
         }
         root /usr/local/lib/code-server/lib/vscode;
+        # <file>.gz goes out where physicar.sh has packed one (pack_codeserver_files): a quarter of the
+        # size, and still with its Content-Length and ETag. Packing on the way (gzip on) drops both.
+        gzip_static on;
         try_files /$cs_asset @cs_static_fb;
         add_header Cache-Control "public, max-age=31536000" always;
     }
@@ -460,9 +460,8 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;   # not the client's: code-server routes its domain proxy by it
         proxy_set_header Upgrade $http_upgrade;
-        # strip permessage-deflate offers: CF edge (h2 WS) mangles compressed
-        # frames -> "Invalid frame header" in browsers; payloads are tiny anyway
-        proxy_set_header Sec-WebSocket-Extensions "";
+        # The browser's offer to pack this connection (Sec-WebSocket-Extensions) goes on to the
+        # editor: at every opening of the work screen 11-12 MB come over it, 1.3 MB packed.
         proxy_set_header Connection $connection_upgrade;
         proxy_buffering off;
         proxy_cache off;
@@ -610,11 +609,6 @@ server {
     }
 
 
-    # Legacy path (pre-rename bookmarks). /app itself is served by FastAPI
-    # (with cache-busted asset URLs) via the explicit-prefix location below.
-    location = /studio { return 302 /app; }
-
-
     # ── Streaming drive control (WebSocket write streams) ──
     # Regex locations are order-sensitive — this must precede the FastAPI catch-all
     location ~ ^/(speed|steering)/stream$ {
@@ -677,7 +671,7 @@ server {
 
         proxy_connect_timeout 60s;
         proxy_send_timeout 300s;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 660s;   # POST /speed with a duration (up to 600 s) answers when the drive is over
 
         error_page 502 503 504 = @fastapi_offline;
     }
@@ -797,10 +791,7 @@ server {
 
     # ── code-server (/) ──
     # No hotspot redirect here — clients reaching us via real.physicar.ai
-    # are already on the LE-trusted host. Legacy /code URLs redirect to /.
-
-    location = /code { return 302 /$is_args$args; }
-    location /code/  { return 302 /$is_args$args; }
+    # are already on the LE-trusted host.
 
     location = / {
         if ($auth_ok = 0) {
@@ -859,6 +850,9 @@ server {
             return 302 /login?next=$uri;
         }
         root /usr/local/lib/code-server/lib/vscode;
+        # <file>.gz goes out where physicar.sh has packed one (pack_codeserver_files): a quarter of the
+        # size, and still with its Content-Length and ETag. Packing on the way (gzip on) drops both.
+        gzip_static on;
         try_files /$cs_asset @cs_static_fb;
         add_header Cache-Control "public, max-age=31536000" always;
     }
@@ -885,9 +879,8 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header X-Forwarded-Host $host;   # not the client's: code-server routes its domain proxy by it
         proxy_set_header Upgrade $http_upgrade;
-        # strip permessage-deflate offers: CF edge (h2 WS) mangles compressed
-        # frames -> "Invalid frame header" in browsers; payloads are tiny anyway
-        proxy_set_header Sec-WebSocket-Extensions "";
+        # The browser's offer to pack this connection (Sec-WebSocket-Extensions) goes on to the
+        # editor: at every opening of the work screen 11-12 MB come over it, 1.3 MB packed.
         proxy_set_header Connection $connection_upgrade;
         proxy_buffering off;
         proxy_cache off;
@@ -1035,11 +1028,6 @@ server {
     }
 
 
-    # Legacy path (pre-rename bookmarks). /app itself is served by FastAPI
-    # (with cache-busted asset URLs) via the explicit-prefix location below.
-    location = /studio { return 302 /app; }
-
-
     # ── Streaming drive control (WebSocket write streams) ──
     # Regex locations are order-sensitive — this must precede the FastAPI catch-all
     location ~ ^/(speed|steering)/stream$ {
@@ -1102,7 +1090,7 @@ server {
 
         proxy_connect_timeout 60s;
         proxy_send_timeout 300s;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 660s;   # POST /speed with a duration (up to 600 s) answers when the drive is over
 
         error_page 502 503 504 = @fastapi_offline;
     }

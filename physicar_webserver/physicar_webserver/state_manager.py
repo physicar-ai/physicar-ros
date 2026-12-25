@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 #
 # SPDX-License-Identifier: LicenseRef-PhysiCar-Community-1.0
-# Copyright (c) 2026 AICASTLE Inc.
+# Copyright (c) 2026 AI Castle Inc.
 # Licensed under the PhysiCar Community License 1.0 (see LICENSE).
 
 """
@@ -11,23 +11,20 @@ Provides both one-shot reads and SSE streaming for all robot state.
 """
 
 import asyncio
-import base64
 import io
 import json
 import math
-import queue as queue_module
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional, Tuple
 
-from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy, DurabilityPolicy
+from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 
 # ROS message types
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import BatteryState, Imu, LaserScan, CompressedImage, JointState, Joy
 from std_msgs.msg import Float64
-from geometry_msgs.msg import Twist
 
 
 try:
@@ -35,6 +32,8 @@ try:
     PIL_AVAILABLE = True
 except ImportError:
     PIL_AVAILABLE = False
+
+from physicar_webserver.sim import is_sim_mode
 
 
 # =============================================================================
@@ -325,21 +324,6 @@ def process_float64(msg: Float64) -> dict:
     return {"value": round(msg.data, 4)}
 
 
-def process_twist(msg: Twist) -> dict:
-    """Process Twist (cmd_vel) message to dict."""
-    return {
-        "linear": {
-            "x": round(msg.linear.x, 4),
-            "y": round(msg.linear.y, 4),
-            "z": round(msg.linear.z, 4),
-        },
-        "angular": {
-            "x": round(msg.angular.x, 4),
-            "y": round(msg.angular.y, 4),
-            "z": round(msg.angular.z, 4),
-        },
-    }
-
 def process_joy(msg: Joy) -> dict:
     """Process Joy message to dict.
 
@@ -408,6 +392,15 @@ TOPIC_CONFIGS: Dict[str, TopicConfig] = {
         processor=process_joy,
     ),
 }
+
+
+# A sensor of the real robot that has sent nothing for this long counts as
+# absent: a program that asks again and again must not drive on with an old
+# photo, scan or position. The driver, too, stops 1 s after the last speed.
+SENSOR_TIMEOUT = 1.0
+# What a value needs, besides the camera's picture. The place in /odom comes
+# from the LiDAR: without scans it stands still while the robot drives.
+SENSOR_NEEDS = {"lidar": ("lidar",), "imu": ("imu",), "odom": ("odom", "lidar")}
 
 
 # =============================================================================
@@ -491,6 +484,13 @@ class StateManager:
         self._node.get_logger().info('[StateManager] Initialized')
         return True
     
+    @staticmethod
+    def _silent(buffer: Optional[StateBuffer]) -> bool:
+        """Has this sensor stopped sending? Never in the simulator: a paused world
+        sends nothing, and its last picture still shows how things are."""
+        old = buffer is None or time.monotonic() - buffer.last_ts > SENSOR_TIMEOUT
+        return old and not is_sim_mode()
+
     def _ensure_subscription(self, key: str) -> bool:
         """Ensure subscription exists for a topic (lazy initialization)."""
         if key in self._subscriptions:
@@ -594,6 +594,12 @@ class StateManager:
             # Calibration needs service call, handled separately
             return None
         
+        needs = SENSOR_NEEDS.get(key, ())
+        for need in needs:
+            self._ensure_subscription(need)
+        if any(self._silent(self._buffers.get(need)) for need in needs):
+            return None
+
         if key == "lidar":
             # Special handling for step parameter
             step = kwargs.get("step", 1.0)
@@ -621,10 +627,6 @@ class StateManager:
             return None
         return buffer.age()
 
-    def get_summary(self) -> dict:
-        """Get summary of all states (deprecated, use get_all_states)."""
-        return self.get_all_states()
-    
     def get_all_states(self) -> dict:
         """Get all states from all configured topics."""
         result = {}
@@ -635,12 +637,9 @@ class StateManager:
         
         # 2. All configured topics
         for key in TOPIC_CONFIGS:
-            self._ensure_subscription(key)
-            buffer = self._buffers.get(key)
-            if buffer:
-                data = buffer.get()
-                if data is not None:
-                    result[key] = data
+            data = self.get_once(key)
+            if data is not None:
+                result[key] = data
         
         # 3. Camera info (not image)
         result["camera"] = self._get_camera_info()
@@ -651,7 +650,7 @@ class StateManager:
         """Get camera info."""
         self._ensure_camera_subscription()
         cmd = self.get_cmd_state()
-        has_frame = self._camera_buffer.raw_msg is not None
+        has_frame = self._camera_buffer.raw_msg is not None and not self._silent(self._camera_buffer)
         
         # Get resolution from ROS camera node parameters (cached)
         resolution = self._get_camera_resolution()
@@ -750,7 +749,7 @@ class StateManager:
         with self._camera_buffer.lock:
             raw = self._camera_buffer.raw_msg
         
-        if raw is None:
+        if raw is None or self._silent(self._camera_buffer):
             return None
         
         if width is None and height is None and abs(self._sim_brightness() - 1.0) < 0.01:
@@ -884,7 +883,6 @@ class StateManager:
             if key not in ("cmd", "myapp"):
                 self._ensure_subscription(key)
         
-        loop = asyncio.get_running_loop()
         last_seqs = {key: -1 for key in include}
         
         while True:
@@ -910,7 +908,7 @@ class StateManager:
                                 last_seqs[key] = buffer.seq
                                 changed = True
                                 buffer._ensure_processed()
-                            if buffer.data is not None:
+                            if buffer.data is not None and not (key in SENSOR_NEEDS and self._silent(buffer)):
                                 result[key] = buffer.data
             
             if changed and result:

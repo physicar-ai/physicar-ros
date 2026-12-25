@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-PhysiCar-Community-1.0
-// Copyright (c) 2026 AICASTLE Inc.
+// Copyright (c) 2026 AI Castle Inc.
 // Licensed under the PhysiCar Community License 1.0 (see LICENSE).
 
 #pragma once
@@ -10,12 +10,12 @@
 
 namespace physicar {
 
-/// How far the car has turned, added up from the gyro's readings of the last two seconds.
+/// How far the car has turned, added up from the gyro's readings of the last minute.
 class GyroTurn {
  public:
-  static constexpr double MEMORY = 2.0;  // seconds
-  static constexpr double GAP = 0.1;     // seconds; how far the car turned in a longer gap between two readings (there
-                                         // are 50 a second) nobody knows
+  static constexpr double MEMORY = 60.0;  // seconds: somebody can stand in front of the LiDAR for a while
+  static constexpr double GAP = 0.1;      // seconds; how far the car turned in a longer gap between two readings (there
+                                          // are 50 a second) nobody knows
 
   /// Turn rate about the car's vertical axis [rad/s] at time t [s].
   void add(double t, double rate) {

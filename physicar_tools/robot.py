@@ -26,7 +26,9 @@ import http.client
 import json
 import math
 import os
+import re
 import select
+import subprocess
 import threading
 import time
 
@@ -42,25 +44,58 @@ def states(
     """GET /states — full robot state snapshot as JSON: command speed/steering,
     odometry, battery, IMU, lidar, joints, camera pan/tilt. The full response
     is large (it includes the whole lidar scan) — pass include to keep only
-    the keys you need.
+    the keys you need. cmd is the last command sent through the Web API; a ROS
+    program, Nav2 or the gamepad does not show there. The answer also names the
+    user's programs that run now: one of them may drive or hold the car.
     """
     r = requests.get("http://localhost/states", timeout=10)
     r.raise_for_status()
     text = r.text or "ok"
+    note = "The user's programs that run now: {}.".format(_programs() or "none")
     if include:
         # the API's ?include only applies to streaming, so filter here
         keys = [k.strip() for k in include.split(",") if k.strip()]
-        text = json.dumps({k: v for k, v in r.json().items() if k in keys}, ensure_ascii=False)
+        have = r.json()
+        text = json.dumps({k: v for k, v in have.items() if k in keys}, ensure_ascii=False)
+        unknown = [k for k in keys if k not in have]
+        if unknown:
+            note = "Not in the snapshot: {}. It has: {}. ".format(", ".join(unknown), ", ".join(have)) + note
     tool_call_output_contents = [
         {"type": "text", "text": text},
+        {"type": "text", "text": note},
     ]
     return tool_call_output_contents
+
+
+def _programs():
+    """The programs that the user or the agent started and that can drive the car, as text ("" = none)."""
+    try:
+        lines = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, timeout=5).stdout.splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    found = []
+    for line in lines:
+        pid, _, args = line.strip().partition(" ")
+        args = re.sub(r"^\S*python[\d.]* \S*/ros2 ", "ros2 ", args)
+        if "ipykernel" in args:
+            name = "a notebook (it drives only while a cell runs)"
+        elif re.match(r"ros2 (launch (?!physicar_bringup )|run |topic pub )"           # SLAM and Nav2 too, not the robot's own start
+                      r"|\S*python[\d.]* (-(?!c )\S+ )*([^/-]|/\S*/physicar_ws/)"  # a script of the user, not of the robot (/opt/…)
+                      r"|(\S*sh )?/\S*/physicar_ws/", args):                          # a shell script or a program built there
+            name = "{} (pid {})".format(args[:90], pid)
+        else:
+            continue
+        if name not in found:
+            found.append(name)
+    return "; ".join(found[:6])
 
 
 def odom():
     """GET /odom — odometry as JSON (pose + twist), counted from its last reset:
     robot_odom_reset, or in the simulator Reset Positions and moving the car in
-    the 3D view, which reset it by themselves.
+    the 3D view, which reset it by themselves. So it does not say where in the
+    room the robot is: "where are you" is answered with
+    robot_camera(around=true) and robot_lidar.
     """
     r = requests.get("http://localhost/odom", timeout=10)
     r.raise_for_status()
@@ -86,7 +121,7 @@ def odom_reset():
 
 
 # The robot software checkout is named after the kit's generation key — /opt/physicar/src/<key>-ros
-# (today physicar-ros; a gen-2 kit ships physicar2-ros); its VERSION file is the software version.
+# (physicar-ros for the key physicar); its VERSION file is the software version.
 # Same rule as the extension's rosSrcDir(): the key from PHYSICAR_GENERATION (the cloud simulator
 # sets it), else derived from /info's generation number; without that checkout, any *-ros there.
 _SRC_DIR = "/opt/physicar/src"
@@ -178,162 +213,372 @@ def lidar(
     step: Annotated[float, Field(description="Angular step in degrees, 0.5~30: 0.5 gives about 720 values, 1 gives 360, the default 5 gives 72.")] = 5.0,
 ):
     """GET /lidar — 360° LiDAR distance scan. Returns angle→distance(m).
-    0°=front, +90°=left, -90°=right, 180°=rear. Range 0.15m~16m; null = nothing
-    measured in that direction (common on the real robot): leave it out.
+    0°=front, +90°=left, -90°=right, 180°=rear. Range 0.15m~16m; null = no
+    distance in that direction, on the real robot and in the simulator: nothing
+    came back, or something is nearer than 0.15 m. Leave it out, and never take
+    it for free space.
     Sectors: front -45..45, left 45..135, right -135..-45, rear beyond ±135
     (130 is rear-left). Straight ahead = the "0" key.
+    The scan counts from the puck on the roof. A sentence after it counts from
+    the car's body: how far the way straight ahead and straight behind is free,
+    as wide as the car, and the nearest thing on the left and on the right.
+    Seen 18 cm above the floor: lower things are not in it, only the camera
+    sees them.
     """
     r = requests.get("http://localhost/lidar", params={"step": step}, timeout=10)
     r.raise_for_status()
     tool_call_output_contents = [
         {"type": "text", "text": r.text or "ok"},
     ]
+    blind, rays = _rays()
+    if blind:
+        tool_call_output_contents.append({"type": "text", "text": "Now {}: look with robot_camera.".format(blind)})
+    elif rays:
+        tool_call_output_contents.append({"type": "text", "text": "From the car's body: " + _around(rays)})
     return tool_call_output_contents
+
+
+def _rays():
+    """The LiDAR's readings now, one for every degree, as {angle: metres} without the empty directions; before them what
+    is wrong with the LiDAR, as text ("" = nothing)."""
+    try:
+        r = requests.get("http://localhost/lidar", params={"step": 1}, timeout=5)
+        if r.status_code == 503:   # a real robot, whose LiDAR has been silent for 1 s
+            return "the LiDAR sends nothing", {}
+        rays = {float(a): v for a, v in r.json()["ranges"].items() if v is not None}
+    except Exception:
+        return "", {}
+    return ("the LiDAR sees next to nothing around the car" if len(rays) < 20 else ""), rays
+
+
+# The body around the puck, in metres: front bumper, rear bumper, each side.
+_FRONT, _REAR, _SIDE = 0.17, 0.11, 0.10
+
+
+def _way(rays, back):
+    """Metres from the bumper to the first thing in the way straight ahead (back = True: behind). None: not known."""
+    way, bumper = [], _REAR if back else _FRONT
+    for a, r in rays.items():
+        off = math.radians((a - (180 if back else 0) + 180) % 360 - 180)
+        on, beside = r * math.cos(off) - bumper, r * abs(math.sin(off))
+        # near the bumper the way is as wide as the car, farther on 5 cm more on each side: the car drifts
+        if on > -bumper and beside < _SIDE + (0.01 if on < 0.3 else 0.05):
+            way.append((abs(off), max(0.0, on)))
+    # nothing came back from 3 degrees to each side of straight ahead: whatever stands beside it, the way is not known
+    return min(on for _, on in way) if way and min(way)[0] < 0.06 else None
+
+
+def _free(rays):
+    return ", ".join("no reading {} (not known, look)".format(name) if way is None else "{:.2f} m {}".format(way, name)
+                     for name, way in (("ahead", _way(rays, False)), ("behind", _way(rays, True))))
+
+
+def _around(rays):
+    """The scan in words: the free way ahead and behind, the nearest thing on each side, and the nearest of all when it is none of these."""
+    near = []
+    for a, r in rays.items():
+        x, y = r * math.cos(math.radians(a)), r * math.sin(math.radians(a))
+        near.append((math.hypot(max(x - _FRONT, -_REAR - x, 0), max(abs(y) - _SIDE, 0)), a))
+    near.sort()
+    text, told = "free: {}; nearest thing (a wall, a box, never the edge of a road)".format(_free(rays)), [_way(rays, False), _way(rays, True)]
+    for name, lo, hi in (("left", 45, 135), ("right", -135, -45)):
+        d, a = next((n for n in near if lo <= n[1] <= hi), (None, 0))
+        text += " on the {} no reading,".format(name) if d is None else " on the {} {:.2f} m (at {:.0f} deg),".format(name, d, a)
+        told.append(d)
+    d, a = near[0]
+    if all(m is None or d < m - 0.05 for m in told):
+        text += " of all {:.2f} m ({} on the {}, at {:.0f} deg),".format(d, "ahead" if abs(a) < 45 else "behind", "left" if a > 0 else "right", a)
+    return text[:-1]
 
 
 def camera(
     width: Annotated[int, Field(description="Resize width in pixels, 16..1920 (native 480; out of range → HTTP 422).")] = None,
     height: Annotated[int, Field(description="Resize height in pixels, 16..1080 (native 360; out of range → HTTP 422).")] = None,
+    around: Annotated[bool, Field(description="true = look round: the head turns left, ahead and right (about 150 degrees), the three looks come side by side in one picture, and the head turns back.")] = False,
 ):
     """GET /camera — capture a JPEG from the front camera so you can SEE it. Aim
-    first with robot_camera_pan/robot_camera_tilt if needed.
+    first with robot_camera_pan/robot_camera_tilt if needed. With around=true
+    it answers "where are you" and "what is around you" in one call, while the
+    car stands. Look before you answer or drive.
     """
-    r = requests.get("http://localhost/camera", params={"width": width, "height": height}, timeout=10)
-    r.raise_for_status()
+    def picture():
+        r = requests.get("http://localhost/camera", params={"width": width, "height": height}, timeout=10)
+        r.raise_for_status()
+        return r.content
+
+    text = None
+    if around not in (True, 1, "true", "True", "1"):
+        jpeg = picture()
+    elif abs(requests.get("http://localhost/speed", timeout=10).json()) > 0.05:
+        jpeg = picture()   # a program that follows the line by the camera must not lose it
+        text = "The car is driving, so the head was not turned: this is only the look ahead. For a look round stop it first."
+    else:
+        jpeg = _look_round(picture)
+        text = ("One picture, three looks side by side: the head turned 30 degrees LEFT, straight AHEAD and 30 degrees "
+                "RIGHT. Neighbours overlap: the same thing can be in two of them.")
     tool_call_output_contents = [
-        {"type": "image", "mime": "image/jpeg", "base64": base64.b64encode(r.content).decode()},
+        {"type": "image", "mime": "image/jpeg", "base64": base64.b64encode(jpeg).decode()},
     ]
+    if text:
+        tool_call_output_contents.insert(0, {"type": "text", "text": text})
     return tool_call_output_contents
 
 
-# The drive started with robot_speed(wait=false): a later call with wait=false and no duration changes
-# its speed and keeps this end. "token" = the call that owns it; any other speed command, a newer
-# wait=false drive, or the drive's own end (or its replacement from outside: Stop, the App, a script —
-# the server answers "superseded") gives it up.
-_bg_drive = {"token": 0, "end": 0.0}   # end: time.monotonic() at which the drive stops by itself
-_bg_lock = threading.Lock()
-
-
-def _bg_finish(conn, wid, token):
-    """Daemon thread of a wait=false drive: the server answers when the drive ends ('stopped') or when
-    a newer command replaced it ('superseded'); the wake fires only on 'stopped'."""
-    outcome = None
+def _look_round(picture):
+    """Three looks in one JPEG (a tool result in a voice session can carry only one); the head ends where it was."""
+    import cv2
+    import numpy as np
+    pan = "http://localhost/camera/pan"
+    before = requests.get(pan, timeout=10).json()
+    looks = []
     try:
-        outcome = json.loads(conn.getresponse().read() or b"{}").get("message")
-    except Exception:
-        pass
+        for name, value in (("LEFT", 0.5236), ("AHEAD", 0.0), ("RIGHT", -0.5236)):
+            requests.post(pan, json={"value": value}, timeout=10).raise_for_status()
+            time.sleep(0.5)   # the head turns, then the picture has to come through
+            look = cv2.imdecode(np.frombuffer(picture(), np.uint8), cv2.IMREAD_COLOR)
+            look = cv2.copyMakeBorder(look, 26, 0, 3, 3, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+            cv2.putText(look, name, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 2, cv2.LINE_AA)
+            looks.append(look)
+    finally:
+        requests.post(pan, json={"value": before}, timeout=10)
+        time.sleep(0.3)   # back before the next call takes a picture or drives
+    return cv2.imencode(".jpg", cv2.hconcat(looks), [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
+
+
+class _Drive:
+    """A timed drive of robot_speed: what it was told, and what the car really did, added up from /odom ten times a
+    second (measured by the LiDAR and the gyro, not worked out from the command)."""
+
+    def __init__(self, value=0.0, seconds=0.0):
+        self.value, self.told = value, value * seconds   # m/s and metres in all (+ = forward)
+        self.end = time.monotonic() + seconds            # when it stops by itself
+        self.way = self.turn = self.speed = 0.0          # metres (+ = forward), degrees (+ = left), m/s right now
+        self.last = None                                 # the last reading: time, x, y, heading
+        self.moved = 0.0                                 # when the car was last seen moving
+        self._web = http.client.HTTPConnection("localhost", 80, timeout=1)
+        self._lock = threading.Lock()                    # two calls can read for one drive: a new speed takes it over
+        self.read()
+
+    def read(self):
+        with self._lock:
+            try:
+                self._web.request("GET", "/odom")
+                o = json.loads(self._web.getresponse().read())
+                x, y, yaw, speed = o["position"]["x"], o["position"]["y"], o["orientation"]["yaw"], o["velocity"]["linear"]
+            except Exception:
+                self._web.close()   # the next reading connects again
+                return
+            now = time.monotonic()
+            if self.last:
+                before, x0, y0, yaw0 = self.last
+                turn = (yaw - yaw0 + 180) % 360 - 180
+                fast = max(abs(speed), abs(self.speed)) + 0.1
+                # more than a car can do between two readings: the odometry was set to 0, or the car was moved by hand
+                if math.dist((x, y), (x0, y0)) < 0.03 + 2 * fast * (now - before) and abs(turn) < 300 * (now - before):
+                    a = math.radians(yaw0 + turn / 2)
+                    self.way += (x - x0) * math.cos(a) + (y - y0) * math.sin(a)   # along the car: rolling back counts back
+                    self.turn += turn
+            self.last, self.speed = (now, x, y, yaw), speed
+            if abs(speed) >= 0.04:   # standing it reads up to 0.02: the LiDAR's noise
+                self.moved = now
+
+    def stands(self):
+        """Wait until the car has stood for 0.4 s (after the 0 it rolls on for up to 0.3 s), at most 2 s."""
+        start = time.monotonic()
+        while self.last and time.monotonic() < start + 2:
+            time.sleep(0.1)
+            self.read()
+            if self.last[0] - max(start, self.moved) >= 0.4:
+                return True
+        return False
+
+    def report(self, cut=None):
+        """What the model reads: does the car stand, how far did it go, and what else may drive or hold it.
+        cut = the drive did not end by itself: a sentence about that, or ""."""
+        stands = self.stands()
+        if not self.last:
+            return "Whether the car moved is not known: /odom does not answer."
+        turned = " By the gyro it turned {:+.0f} deg (+ = left).".format(self.turn) if time.monotonic() - self.last[0] < 0.5 else ""
+        blind, rays = _rays()   # asked every time: without the LiDAR /odom says 0 m/s after 2 s, as for a car that stands
+        if blind:
+            return ("How far the car went and whether it stands is not known: {}, and the odometry needs that.{} Look with "
+                    "robot_camera.".format(blind, turned))
+        way = self.way if self.told >= 0 else -self.way
+        short = cut is None and way < abs(self.told) / 2 - 0.05
+        text = "The car stands now." if stands else "The car STILL MOVES ({:.2f} m/s).".format(abs(self.speed))
+        if short and abs(way) < 0.03 and stands:
+            text = "The car did NOT move (odometry); it was told to go {:.2f} m.".format(abs(self.told))
+        elif self.told:
+            text += " This drive: {:.2f} m{}, turned {:+.0f} deg (+ = left).".format(
+                abs(self.way), " backward" if self.way < -0.005 else "", self.turn)
+            if short:
+                text += " That is much less than the {:.2f} m it was told.".format(abs(self.told))
+        if cut:
+            text += " " + cut
+        if short or cut or not stands:
+            programs = _programs()
+            if programs:
+                text += " The user's programs that run now and may drive or hold it: {}.".format(programs)
+            elif short:
+                text += " No program of the user holds it: something may be in its way, or its wheels do not touch the floor{}.".format(
+                    ", or the speed is too low (the real car starts at about 0.3 m/s)" if abs(self.value) <= 0.35 else "")
+            elif not stands and not cut:
+                text += " No program of the user runs: the app or the gamepad may drive it."
+        if rays:
+            text += " Free now: {}.".format(_free(rays))
+        return text
+
+
+# The newest speed command of this tool and the timed drive it started (None = it started none, or that drive is over).
+# A newer command, from here or from outside (Stop, the app, a script), replaces the drive: the server then answers its
+# call with "superseded".
+_newest = {"call": 0, "drive": None}
+_newest_lock = threading.Lock()
+
+
+def _take_over(drive=None):
+    with _newest_lock:
+        _newest["call"] += 1
+        _newest["drive"] = drive
+        return _newest["call"]
+
+
+def _follow(conn, drive, call):
+    """Read the odometry until the server answers, which it does when the drive ends ("stopped") or when a newer
+    command replaced it ("superseded"). Returns its answer as it is, and that word."""
+    try:
+        until = drive.end + 1
+        while time.monotonic() < until and not select.select([conn.sock], [], [], 0.1)[0]:
+            drive.read()
+        resp = conn.getresponse()
+        status, text = resp.status, resp.read().decode("utf-8", "replace")
     finally:
         conn.close()
+        with _newest_lock:
+            if _newest["call"] == call:   # nothing newer from this tool: no drive runs any more
+                _newest["drive"] = None
+    try:
+        d = json.loads(text)
+    except ValueError:
+        d = None
+    if status >= 400:
+        raise RuntimeError("POST /speed answered {}: {}".format(status, text[:500]))
+    if not isinstance(d, dict):
+        raise RuntimeError("the robot's Web API did not answer (the robot software may be restarting) - try again in a little while")
+    if not d.get("success"):
+        raise RuntimeError("the robot did not take the speed command: " + text[:500])
+    return text, d.get("message")
+
+
+def _follow_and_wake(conn, drive, call, wid):
+    """Daemon thread of a wait=false drive. The wake fires only when the drive ended by itself."""
+    report = None
+    try:
+        if _follow(conn, drive, call)[1] == "stopped" and wid:
+            report = drive.report()
+    except Exception:
+        pass
     if wid:
         import pcwake
-        if outcome == "stopped":
-            pcwake.redeem(wid, "ended at the end of its duration")
+        if report:
+            pcwake.redeem(wid, report)
         else:
             pcwake.cancel(wid)
-    with _bg_lock:
-        if _bg_drive["token"] == token:   # nothing newer from this tool: the drive is over
-            _bg_drive["end"] = 0.0
 
 
-def _drive_in_background(value, duration, notify):
-    """robot_speed(wait=false): POST /speed {value, duration} on its own connection and return once the
-    server holds the drive. The server keeps it alive and stops it at the end even when nobody waits
-    for the answer, and any newer speed command supersedes it (physicar_webserver routers/hw.py)."""
+def _timed_drive(value, duration, wait, notify):
+    """robot_speed with a duration, or without one a new speed for the timed drive that runs. POST /speed {value,
+    duration} goes out on its own connection: the server keeps the drive alive and stops it at the end even when nobody
+    waits for the answer (physicar_webserver routers/hw.py)."""
     if not math.isfinite(value):
         raise ValueError("value must be a finite number")
-    now = time.monotonic()
-    if duration is None:
-        with _bg_lock:
-            remain = _bg_drive["end"] - now
-        if remain <= 0.2:
-            raise RuntimeError("no drive started with wait=false is running - give a duration")
-        duration = remain
+    drive = None
+    if duration is None:   # the way that is left stays, not the time: "faster" must not drive farther than was free
+        old, left = _newest["drive"], 0.0
+        if old:
+            left = abs(old.value) * (old.end - time.monotonic())
+            if value * old.value > 0:
+                drive = old   # still the same drive: way, turn and what it was told in all go on
+            else:
+                left = min(left, abs(old.way))   # the other way round: back at most as far as it came
+        if left < 0.05:
+            raise RuntimeError("no timed drive runs that could be changed - give a duration: metres free ahead / speed")
+        duration = min(600.0, left / abs(value))
     dur = float(duration)
     if not 0 < dur <= 600:
         raise ValueError("duration must be more than 0 and at most 600 seconds")
     wid = None
-    if notify:
+    if notify and not wait:
         import pcwake
         wid = pcwake.reserve("The drive at {:g} m/s you started with wait=false has ended.".format(value))
-    conn = http.client.HTTPConnection("localhost", 80, timeout=dur + 15)
+    drive = drive or _Drive(value, dur)   # reads where the car starts, before the command
+    conn = http.client.HTTPConnection("localhost", 80, timeout=15)
     try:
         conn.request("POST", "/speed", body=json.dumps({"value": value, "duration": dur}),
                      headers={"Content-Type": "application/json"})
+        drive.value, drive.end = value, time.monotonic() + dur
+        call = _take_over(drive)
         # A held drive is answered only when it ends; an answer right away is a refusal
         # (bridge not ready, a bad value) or a drive shorter than this wait.
-        answered = select.select([conn.sock], [], [], 0.1)[0]
-        if answered:
-            resp = conn.getresponse()
-            status, text = resp.status, resp.read().decode("utf-8", "replace")
+        if not wait and not select.select([conn.sock], [], [], 0.1)[0]:
+            threading.Thread(target=_follow_and_wake, args=(conn, drive, call, wid), daemon=True).start()
+            return [{"type": "text", "text": json.dumps({
+                "driving_mps": value, "seconds": round(dur, 1), "wake_id": wid,
+                "note": "the robot keeps driving; robot_speed(value=0) stops it; robot_speed(value=..., wait=false) changes its speed"})}]
+        text, how = _follow(conn, drive, call)
     except BaseException:
         conn.close()
         if wid:
-            import pcwake
             pcwake.cancel(wid)
         raise
-    if answered:
-        conn.close()
-        if wid:
-            import pcwake
-            pcwake.cancel(wid)
-        try:
-            d = json.loads(text)
-        except ValueError:
-            d = None
-        if status >= 400:
-            raise RuntimeError("POST /speed answered {}: {}".format(status, text[:500]))
-        if not isinstance(d, dict):
-            raise RuntimeError("the robot's Web API did not answer (the robot software may be restarting) - try again in a little while")
-        if not d.get("success"):
-            raise RuntimeError("the robot did not take the speed command: " + text[:500])
-        return [{"type": "text", "text": text}]   # ended or replaced already: nothing runs in the background
-    with _bg_lock:
-        _bg_drive["token"] += 1
-        token = _bg_drive["token"]
-        _bg_drive["end"] = now + dur
-    threading.Thread(target=_bg_finish, args=(conn, wid, token), daemon=True).start()
-    return [{"type": "text", "text": json.dumps({
-        "driving_mps": value, "seconds": round(dur, 1), "wake_id": wid,
-        "note": "the robot keeps driving; robot_speed(value=0) stops it; robot_speed(value=..., wait=false) changes its speed"})}]
+    if wid:
+        pcwake.cancel(wid)   # over already: the answer below says it
+    cut = None if how == "stopped" else "A newer speed command (Stop, the app, a program or your own next call) ended it early."
+    return [{"type": "text", "text": text}, {"type": "text", "text": drive.report(cut)}]
 
 
 def speed(
     value: Annotated[float, Field(description="Speed in m/s (-3..3, +=forward). 0 stops the robot. Omit to read the current speed.")] = None,
-    duration: Annotated[float, Field(description="Seconds to keep the command alive, up to 600 (with value only; above 600 → HTTP 422). The server publishes 0 at the end and this call BLOCKS until the drive finishes (unless wait=false).")] = None,
-    wait: Annotated[bool, Field(description="With duration: true (default) = this call returns when the drive has ended; false = it returns at once and the robot keeps driving. With wait=false and no duration while such a drive runs: change its speed and keep its end time.")] = True,
+    duration: Annotated[float, Field(description="Seconds to keep the command alive, up to 600 (with value only). The server publishes 0 at the end and this call BLOCKS until the car stands (unless wait=false).")] = None,
+    wait: Annotated[bool, Field(description="With duration: true (default) = this call returns when the drive has ended; false = it returns at once and the robot keeps driving. With wait=false and no duration while a timed drive runs: change its speed; the way that is left stays the same (faster = it ends sooner).")] = True,
     notify: Annotated[bool, Field(description="With wait=false: wake this chat when the drive ends by itself (not when a newer command, Stop or the end of a voice session replaced it).")] = False,
 ):
     """Speed in m/s. Without value: GET /speed reads the current speed. With
     value: POST /speed {value, duration?} — WITHOUT duration the command
     expires after ~1s (safety watchdog) unless renewed; WITH duration the
-    server keeps it alive, stops at the end, and the call returns after the
-    drive completes, so you can chain the next action directly. e.g. forward
-    2s then look: robot_speed(value=1, duration=2) → robot_camera() ·
-    emergency stop: robot_speed(value=0).
+    server keeps it alive, stops at the end, and the call returns when the car
+    stands. The answer then says how far it really went and how much it turned
+    (measured), or that it did not move, and what is free ahead and behind now:
+    correct or chain the next action from that.
+    e.g. forward 2s then look: robot_speed(value=1, duration=2) →
+    robot_camera() · emergency stop: robot_speed(value=0).
     Long drive without holding the conversation:
     robot_speed(value=0.3, duration=20, wait=false) returns at once;
-    "faster" while it drives: robot_speed(value=0.5, wait=false) (same end);
-    stop: robot_speed(value=0).
+    "faster" while it drives: robot_speed(value=0.5, wait=false) (it still ends
+    at the same place, sooner); stop: robot_speed(value=0).
     """
-    if value is not None and float(value) != 0 and wait in (False, 0, "false", "False", "0"):
-        return _drive_in_background(float(value), duration, notify in (True, 1, "true", "True", "1"))
     if value is None:
         if duration is not None:
             raise RuntimeError("duration requires value")
         r = requests.get("http://localhost/speed", timeout=10)
-    else:
-        with _bg_lock:   # any other speed command takes over from a drive started with wait=false
-            _bg_drive["token"] += 1
-            _bg_drive["end"] = 0.0
-        body = {"value": float(value)}
-        if duration is not None and float(value) != 0:
-            body["duration"] = float(duration)
-        # with duration the server holds the response until the drive ends (blocking)
-        r = requests.post("http://localhost/speed", json=body, timeout=body.get("duration", 0) + 15)
+        r.raise_for_status()
+        return [{"type": "text", "text": r.text or "ok"}]
+    value = float(value)
+    wait = wait not in (False, 0, "false", "False", "0")
+    if value and (duration is not None or not wait):
+        return _timed_drive(value, duration, wait, notify in (True, 1, "true", "True", "1"))
+    drive = _newest["drive"]
+    _take_over()
+    r = requests.post("http://localhost/speed", json={"value": value}, timeout=15)
     r.raise_for_status()
     tool_call_output_contents = [
         {"type": "text", "text": r.text or "ok"},
     ]
+    if value == 0:   # said is not done: another program may drive on
+        tool_call_output_contents.append({"type": "text", "text": (drive or _Drive()).report(cut="")})
+    else:
+        tool_call_output_contents.append({"type": "text", "text": (
+            "Without a duration the car stops by itself after about 1 s. To drive on give one: metres free ahead / speed.")})
     return tool_call_output_contents
 
 

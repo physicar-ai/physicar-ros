@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-PhysiCar-Community-1.0
-// Copyright (c) 2026 AICASTLE Inc.
+// Copyright (c) 2026 AI Castle Inc.
 // Licensed under the PhysiCar Community License 1.0 (see LICENSE).
 //
 // PhysiCar Base Driver ROS2 Node (C++)
@@ -710,7 +710,6 @@ public:
   PhysicarDriverNode() : Node("physicar_driver") {
     // Parameters
     declare_parameter("serial_port", "/dev/yahboom");
-    declare_parameter("baudrate", 115200);
     declare_parameter("imu_frame_id", "imu_link");
     declare_parameter("publish_rate", 50.0);
     declare_parameter("battery_publish_rate", 1.0);
@@ -1368,8 +1367,12 @@ private:
     }
 
     double wheel_vel = current_throttle_ / wheel_radius_;
+    // Nothing counts the wheels' turns: their angle is the told speed added up over the time
+    const double t = steady_now();
+    if (wheel_time_ > 0) wheel_angle_ += wheel_vel * (t - wheel_time_);
+    wheel_time_ = t;
     msg.position = {left_steer, right_steer, current_pan_, current_tilt_,
-                    0, 0, 0, 0};
+                    wheel_angle_, wheel_angle_, wheel_angle_, wheel_angle_};
     msg.velocity = {0, 0, 0, 0, wheel_vel, wheel_vel, wheel_vel, wheel_vel};
     joint_pub_->publish(msg);
   }
@@ -1382,8 +1385,8 @@ private:
     msg.header.stamp = now();
     msg.header.frame_id = "base_link";
     msg.voltage = voltage;
-    msg.design_capacity = 2.0;
-    msg.power_supply_technology = sensor_msgs::msg::BatteryState::POWER_SUPPLY_TECHNOLOGY_LIPO;
+    msg.design_capacity = 3.0;
+    msg.power_supply_technology = sensor_msgs::msg::BatteryState::POWER_SUPPLY_TECHNOLOGY_LION;
 
     if (voltage <= 0) {
       // No serial data yet — publish heartbeat so watchdog doesn't kill us
@@ -1399,7 +1402,7 @@ private:
       battery_cells_detected_ = true;
       int cells = detect_cells(voltage);
       battery_low_thresh_ = battery_low_threshold(voltage);
-      RCLCPP_INFO(get_logger(), "Battery detected: %dS LiPo (%.1fV), low: %.1fV",
+      RCLCPP_INFO(get_logger(), "Battery detected: %dS Li-ion (%.1fV), low: %.1fV",
         cells, voltage, battery_low_thresh_);
     }
     current_voltage_ = voltage;
@@ -1453,6 +1456,7 @@ private:
   // Joint state
   double current_steering_ = 0, current_throttle_ = 0;
   double current_pan_ = 0, current_tilt_ = 0;
+  double wheel_angle_ = 0, wheel_time_ = 0;
 
   // Battery
   double battery_low_thresh_ = 6.6;

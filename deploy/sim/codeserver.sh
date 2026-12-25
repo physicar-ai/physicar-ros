@@ -1,6 +1,6 @@
 #!/bin/bash
 # code-server convergence for the sim workspace — sourced, not executed.
-#   version pin (deploy/code-server-version) · webview mic/cam allow-list · service-worker
+#   version pin (deploy/code-server-pin) · webview mic/cam allow-list · service-worker
 #   non-blocking patch · default folder · branding · settings (chat switch)
 # Used by entrypoint.sh (every boot, before supervisord) AND by physicar.sh right after the
 # boot-time tag update changed the checkout: the entrypoint ran with the OLD pin, so a pin
@@ -35,7 +35,7 @@ PYSET
 }
 
 # ── code-server version convergence (repo pin, idempotent) ──
-# deploy/code-server-version is the single source of truth — install that
+# deploy/code-server-pin is the single source of truth — install that
 # version when the installed one differs. Prevents bake pinning: one pin-line
 # update brings every instance along on its next boot, no AMI rebake.
 # Before raising the pin, download the new release tar and grep that the
@@ -45,7 +45,7 @@ PYSET
 # this point, so no restart is needed.
 # Sets CS_UPDATED=1 when a different version was installed (caller restarts code-server if it is running).
 converge_codeserver_version() {
-  CS_PIN=$(tr -d '[:space:]' < "$ROS_DIR/deploy/code-server-version" 2>/dev/null || true)
+  CS_PIN=$(tr -d '[:space:]' < "$ROS_DIR/deploy/code-server-pin" 2>/dev/null || true)
   # The first --version line can be a config-file creation log line — pick only the version line
   CS_CUR=$(code-server --version 2>/dev/null | grep -oEm1 '^[0-9]+\.[0-9]+\.[0-9]+' || true)
   if [ -n "$CS_PIN" ] && [ "$CS_PIN" != "$CS_CUR" ]; then

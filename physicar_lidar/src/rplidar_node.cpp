@@ -279,7 +279,7 @@ class RPlidarNode : public rclcpp::Node
                 scan_msg->ranges[apply_index] = std::numeric_limits<float>::infinity();
             else
                 scan_msg->ranges[apply_index] = read_value;
-            scan_msg->intensities[apply_index] = (float)(nodes[apply_index].quality >> 2);
+            scan_msg->intensities[apply_index] = (float)(nodes[i].quality >> 2);
         }
 
         pub->publish(*scan_msg);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-PhysiCar-Community-1.0
-// Copyright (c) 2026 AICASTLE Inc.
+// Copyright (c) 2026 AI Castle Inc.
 // Licensed under the PhysiCar Community License 1.0 (see LICENSE).
 
 #pragma once
@@ -116,9 +116,10 @@ class ScanMatcher {
   /// Match source scan to target scan.
   /// Returns the estimated rigid transform (dx, dy, dyaw) that moves
   /// the source scan into the target frame.
+  /// @param turn_measured  the gyro measured the turn of the first guess
   MatchResult match(const std::vector<Point2D>& target,
                     const std::vector<Point2D>& source,
-                    const Pose2D& initial_guess = {}) const
+                    const Pose2D& initial_guess = {}, bool turn_measured = false) const
   {
     if (target.size() < 10 || source.size() < 10)
       return {};
@@ -134,6 +135,10 @@ class ScanMatcher {
     // counts all points alike and the weight then closes in on the typical distance: a first guess that is
     // some centimetres off still finds home.
     double scale = 1e3;
+
+    // On a round track between round walls every turn fits, each with its own way. Looked for together, turn and way
+    // meet half-way and most of the gyro's turn is lost: first only the place, with the turn the gyro measured, then both.
+    bool place_first = turn_measured;
     std::vector<float> distances;
     distances.reserve(source.size());
 
@@ -202,6 +207,8 @@ class ScanMatcher {
         return result;
       }
 
+      if (place_first) H(2, 2) += 1e9;  // the turn stays
+
       // Solve H * delta = -b
       Eigen::Vector3d delta = H.ldlt().solve(-b);
 
@@ -220,8 +227,10 @@ class ScanMatcher {
       scale = std::min(scale, closer);
 
       // Check convergence
-      if (settled && std::abs(delta(0)) + std::abs(delta(1)) + std::abs(delta(2))
-          < convergence_threshold) {
+      const double moved = std::abs(delta(0)) + std::abs(delta(1)) + std::abs(delta(2));
+      if (settled && place_first && moved < 1e-3) {
+        place_first = false;
+      } else if (settled && !place_first && moved < convergence_threshold) {
         result.converged = true;
         break;
       }

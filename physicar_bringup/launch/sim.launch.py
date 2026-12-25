@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 #
 # SPDX-License-Identifier: LicenseRef-PhysiCar-Community-1.0
-# Copyright (c) 2026 AICASTLE Inc.
+# Copyright (c) 2026 AI Castle Inc.
 # Licensed under the PhysiCar Community License 1.0 (see LICENSE).
 
 """
@@ -25,18 +25,20 @@ The following run identically to the real robot:
   - ekf_filter_node (/odom/laser + IMU → /odom + TF)
   - webserver_node (REST API on port 8000)
 
-Provided by the simulator (in place of physicar_driver and the camera):
-  - /speed + /steering → /cmd_vel (inverse Ackermann)
+Provided by the simulator (in place of physicar_driver, the camera and the LiDAR):
+  - takes /speed, /steering and /cmd_vel as the real driver does and drives
+    the car in Gazebo; nothing is published on /cmd_vel
+  - /joint_states, /imu and /scan
   - /battery_state (always full: 8.4V, 100%, 1Hz)
-  - /camera/image_raw/compressed
+  - /camera/image_raw/compressed and /camera/camera_info
 
 Audio in SIM: the web server sends the play commands to the browser (SSE
 /audio/events), the 3D view plays them.
 
 Topic parity — ALL topics available in both real and SIM modes:
   /speed, /steering, /camera/pan, /camera/tilt,
-  /imu, /camera/image_raw/compressed, /scan, /scan_filtered, /odom, /clock,
-  /joint_states, /battery_state
+  /imu, /camera/image_raw/compressed, /camera/camera_info, /scan, /scan_filtered,
+  /odom, /clock, /joint_states, /battery_state
 """
 
 import os
@@ -66,7 +68,6 @@ def _have_executable(package, executable):
 def generate_launch_description():
     # Package directories
     pkg_description = get_package_share_directory('physicar_description')
-    pkg_bringup = get_package_share_directory('physicar_bringup')
 
     # URDF file — use the per-generation file (<generation>.urdf.xacro) if present, else fall back to gen 1.
     # The gen-1 filename doubles as the generation key (physicar), so it matches the default path naturally.
@@ -74,7 +75,6 @@ def generate_launch_description():
     urdf_file = os.path.join(pkg_description, 'urdf', f'{_gen}.urdf.xacro')
     if not os.path.exists(urdf_file):
         urdf_file = os.path.join(pkg_description, 'urdf', 'physicar.urdf.xacro')
-    driver_config = os.path.join(pkg_bringup, 'config', 'driver_params.yaml')
 
     # ── Robot Description (same URDF as real robot) ──
     robot_description = ParameterValue(

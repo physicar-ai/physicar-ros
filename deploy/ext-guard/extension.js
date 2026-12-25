@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-PhysiCar-Community-1.0
-// Copyright (c) 2026 AICASTLE Inc.
+// Copyright (c) 2026 AI Castle Inc.
 // Licensed under the PhysiCar Community License 1.0 (see LICENSE).
 //
 // PhysiCar Guard — keeps physicar.physicar-ext enabled. VS Code has no "cannot

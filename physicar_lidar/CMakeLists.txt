@@ -59,20 +59,11 @@ include_directories(
 add_executable(rplidar_node	src/rplidar_node.cpp ${RPLIDAR_SDK_SRC})
 target_link_libraries(rplidar_node rclcpp::rclcpp ${std_srvs_TARGETS} ${sensor_msgs_TARGETS})
 
-add_executable(rplidar_composition src/rplidar_node.cpp ${RPLIDAR_SDK_SRC})
-target_link_libraries(rplidar_composition rclcpp::rclcpp ${std_srvs_TARGETS} ${sensor_msgs_TARGETS})
-
-add_executable(rplidar_client src/rplidar_client.cpp)
-target_link_libraries(rplidar_client rclcpp::rclcpp ${std_srvs_TARGETS} ${sensor_msgs_TARGETS})
 ################################################################################
 # Install
 ################################################################################
-install(DIRECTORY launch rviz
-  DESTINATION share/${PROJECT_NAME}
-)
-
 install(
-  TARGETS rplidar_node rplidar_composition rplidar_client
+  TARGETS rplidar_node
   RUNTIME DESTINATION lib/${PROJECT_NAME}
 )
 

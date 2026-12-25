@@ -5,7 +5,6 @@ physicar_driver:
   ros__parameters:
     # Serial connection (use udev symlink, not ttyUSB#)
     serial_port: "/dev/yahboom"
-    baudrate: 115200
 
     # IMU settings
     imu_frame_id: "imu_link"

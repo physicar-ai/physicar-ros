@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <!--
   PhysiCar Robot URDF - Main Entry Point
-  Copyright 2025 PhysiCar AI
+  Copyright 2025 AI Castle Inc.
   
   Ackermann steering vehicle with:
   - Four wheel drive (one motor turns all four wheels) + Ackermann steering

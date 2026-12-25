@@ -183,7 +183,8 @@ async function _startMjpegFetch(width) {
 
   try {
     const url = '/camera?stream=true&width=' + width + '&t=' + Date.now();
-    const res = await fetch(url, { signal: controller.signal });
+    // Accept: Safari does not read the stream under its own type (multipart/x-mixed-replace)
+    const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/octet-stream' } });
     if (!res.ok || !res.body) throw new Error('status ' + res.status);
     _camRetry = _RETRY_MIN;
 

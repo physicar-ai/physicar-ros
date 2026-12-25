@@ -7,13 +7,6 @@
  * scrollbar rather than overlapping.
  */
 
-.ctrl-col {
-  display: flex; flex-direction: column;
-  gap: 8px; padding: 8px;
-  min-width: 0; min-height: 0;
-  overflow-y: auto;
-}
-
 /* ── Card (top: drive, bottom: look) — equal heights ── */
 .cc {
   flex: 1 1 0;
@@ -35,10 +28,6 @@
 
 /* ── Joystick / D-pad: the only flexible element ── */
 /* Drive card: joystick + vertical max-speed slider side by side */
-.ctrl-area-row {
-  flex: 1 1 auto; min-height: 60px;
-  display: flex; gap: 6px; min-width: 0;
-}
 .ctrl-area {
   flex: 1 1 auto; min-height: 60px;
   container-type: size;

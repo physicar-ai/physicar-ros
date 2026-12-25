@@ -1,8 +1,8 @@
 # Exact versions for a NEW robot SD image and a NEW simulator image: install-real.sh and
 # install-sim.sh read this file on every pip line, so both builds get the same set.
 # /etc/pip/constraints.txt keeps the ranges, so later pip runs (a student's, ultralytics'
-# own) may still move a package. Tested together on kit physicar-067e4182, 2026-12-19.
-# To move a version: change it here, build or install on one kit and on the canary,
+# own) may still move a package. Tested together on a robot, 2026-12-19.
+# To move a version: change it here, build or install on one robot and one simulator,
 # run the checks, then release (both images take it at their next build).
 torch==2.15.0
 torchvision==0.29.2

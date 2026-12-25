@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-PhysiCar-Community-1.0
-// Copyright (c) 2026 AICASTLE Inc.
+// Copyright (c) 2026 AI Castle Inc.
 // Licensed under the PhysiCar Community License 1.0 (see LICENSE).
 
 #pragma once
@@ -35,6 +35,7 @@ class LaserOdometry {
   double max_turn_change = 20.0 * M_PI / 180;  // radians, the same without the gyro: against the turn before
   double max_speed = 5.0;                      // m/s
   int patience = 3;                            // scans that do not fit before the odometry goes on from a new reference
+  double max_gap = 2.0;                        // seconds without a scan, then the car is taken as standing
 
   // Result of the last add_scan()
   Pose2D pose;       ///< in the odometry frame
@@ -78,7 +79,7 @@ class LaserOdometry {
     if (scan_time != 0 && !(scan_time > 0.02 && scan_time < 0.5)) return false;
     const double now = scan_start + 0.5 * scan_time;
     const double dt = now - stamp;
-    const bool follows = has_reference_ && dt > 1e-6 && dt < GyroTurn::MEMORY;
+    const bool follows = has_reference_ && dt > 1e-6 && dt < max_gap;
 
     // How the car moved while the LiDAR turned: the turn is measured, the speed is that of the last scan
     Pose2D motion = follows ? speed : Pose2D{};
@@ -102,7 +103,7 @@ class LaserOdometry {
     const bool gyro = gyro_.covers(stamp, now);
     const double turn = gyro ? gyro_.turned(now) - gyro_.turned(stamp) : goes_on ? speed.yaw * dt : 0;
     const Pose2D expected = reference_pose_.inverse().compose(last.compose(Pose2D{0, 0, turn}));
-    match = matcher.match(reference_, points, expected);
+    match = matcher.match(reference_, points, expected, gyro);
     const bool fits = match.fitting >= min_fitting &&
                       std::abs(match.delta.yaw - expected.yaw) < (gyro ? max_gyro_difference : max_turn_change) &&
                       std::hypot(match.delta.x - expected.x, match.delta.y - expected.y) < max_speed * std::max(dt, 0.1);

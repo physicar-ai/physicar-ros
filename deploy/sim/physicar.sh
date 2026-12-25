@@ -39,7 +39,7 @@ boot_status() {
         && mv -f "${BOOT_STATUS}.tmp" "$BOOT_STATUS" 2>/dev/null || true
 }
 
-git config --global --add safe.directory "$PHYSICAR_ROS_DIR" 2>/dev/null || true
+git config --global --replace-all safe.directory "$PHYSICAR_ROS_DIR" "^$PHYSICAR_ROS_DIR\$" 2>/dev/null || true   # one line, not one more at every start
 
 clean_build() {
     echo "[physicar] Running clean build..."

@@ -51,12 +51,6 @@ window.createJoyPanel = function createJoyPanel(opts) {
     { key: 'max_tilt',     label: 'Max tilt (deg)',   min: 1,   max: 30,   step: 1 },
     { key: 'deadzone',     label: 'Deadzone',         min: 0.0, max: 0.1,  step: 0.01 },
   ];
-  const TUNE_BOOLS = [
-    { key: 'invert_speed',    label: 'Invert speed' },
-    { key: 'invert_steering', label: 'Invert steering' },
-    { key: 'invert_pan',      label: 'Invert pan' },
-    { key: 'invert_tilt',     label: 'Invert tilt' },
-  ];
 
   // Axis Tuning is rendered as 5 rows: 4 paired (Speed / Steering /
   // Camera Pan / Camera Tilt) each carrying a max-value input *and* an

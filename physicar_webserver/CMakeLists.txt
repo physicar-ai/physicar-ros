@@ -24,7 +24,7 @@ install(PROGRAMS
 # Install
 ################################################################################
 install(
-  DIRECTORY launch config static
+  DIRECTORY static
   DESTINATION share/${PROJECT_NAME}
 )
 

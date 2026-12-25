@@ -46,13 +46,6 @@
 .joy-btn.pressed .joy-btn-state { background: #b388ff; color: white; }
 
 .joy-map-list { display: flex; flex-direction: column; gap: 4px; }
-.joy-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; transition: border-color 0.15s; }
-.joy-row.capturing { border-color: #b388ff; box-shadow: 0 0 0 1px #b388ff inset; }
-.joy-row-label { flex: 1; font-size: 0.85rem; color: #ddd; }
-.joy-row-val { font-family: 'SF Mono', 'Consolas', monospace; color: #b388ff; min-width: 36px; text-align: center; font-size: 0.85rem; }
-.btn-capture { padding: 4px 10px; font-size: 0.75rem; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.15); color: #ddd; border-radius: 4px; cursor: pointer; }
-.btn-capture:hover { background: #b388ff; border-color: #b388ff; color: white; }
-.joy-row.capturing .btn-capture { background: #b388ff; color: white; border-color: #b388ff; }
 
 /* Mapping editor — two columns (Axes | Buttons), each a 2x2 grid of
  * tap-to-capture cards.  Each card shows the role label and the
@@ -132,15 +125,12 @@
 
 .joy-tune { display: flex; flex-direction: column; gap: 4px; }
 .joy-tune-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; }
-.joy-tune-label { flex: 1; font-size: 0.85rem; color: #ddd; }
-.joy-tune-input { width: 80px; padding: 4px 6px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.15); color: #ddd; border-radius: 4px; font-family: 'SF Mono', 'Consolas', monospace; font-size: 0.8rem; text-align: right; }
 
 /* Axis Tuning: 3-column rows — Name | Stepper | Invert toggle.
  * Fixed column widths (name flexes, stepper/invert have explicit widths)
  * so all five rows stack perfectly column-aligned even though the last
  * row has no invert switch. */
-.joy-tune-row--pair,
-.joy-tune-row--solo {
+.joy-tune-row--pair {
     display: grid; align-items: center;
     grid-template-columns: minmax(0, 1fr) 180px 140px;
     gap: 12px;
@@ -172,16 +162,8 @@
     font-size: 0.9rem; color: #b388ff; font-weight: bold;
 }
 
-/* Section title (reuse settings-section-title look if not already defined) */
-.settings-section-title { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: #888; margin: 14px 0 6px; }
-
 /* Kiosk-sized overrides — bigger touch targets on 800×480 screen */
-#settab-joystick .joy-row,
 #settab-joystick .joy-tune-row { padding: 10px 12px; }
-#settab-joystick .joy-row-label,
-#settab-joystick .joy-tune-label { font-size: 0.95rem; }
-#settab-joystick .btn-capture { padding: 8px 14px; font-size: 0.85rem; }
-#settab-joystick .joy-tune-input { width: 100px; padding: 8px; font-size: 0.9rem; }
 
 /* Kiosk Mapping modal — big tap targets for cards */
 #joy-map-modal .joy-map-cols { gap: 16px; }

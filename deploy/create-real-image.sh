@@ -137,7 +137,8 @@ fi
 
 [[ ! -b "$USB_DISK" ]] && error "Device $USB_DISK does not exist."
 
-# Size check: USB peak usage = max(full source size [dd], used data x1.6 [shrunk .img + .gz]).
+# Size check: USB peak usage = max(full source size [dd], used data x1.6 [shrunk .img + .gz]), and the
+# file system needs a little room of its own: a disk of the same size as the card is too small.
 src_size=$(blockdev --getsize64 "$SOURCE")
 usb_size=$(blockdev --getsize64 "$USB_DISK")
 
@@ -147,8 +148,8 @@ used_size=$(( used_root + used_boot ))
 required_used=$(( used_size * 8 / 5 ))
 required=$(( src_size > required_used ? src_size : required_used ))
 
-if [[ $usb_size -lt $required ]]; then
-    error "USB disk ($USB_DISK: $((usb_size/1024/1024/1024))G) too small. Need >= $((required/1024/1024/1024))G (source $((src_size/1024/1024/1024))G, used data $((used_size/1024/1024/1024))G x1.6)."
+if [[ $usb_size -le $required ]]; then
+    error "USB disk ($USB_DISK: $((usb_size/1024/1024/1024))G) too small. Need >= $((required/1024/1024/1024 + 1))G (source $((src_size/1024/1024/1024))G, used data $((used_size/1024/1024/1024))G x1.6)."
 fi
 
 log "Source: $SOURCE ($(lsblk -dno SIZE "$SOURCE"))"

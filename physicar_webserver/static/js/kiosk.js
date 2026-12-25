@@ -209,31 +209,6 @@
             });
         }
 
-        // Watch live-input DOM to derive Connected status (no extra polling).
-        // (Now driven by /joy/state SSE via createJoyPanel({connectedId: ...});
-        //  the MutationObserver below is unused but kept as a fallback if the
-        //  panel is ever opened without connectedId.)
-        let _kioskJoyConnObserver = null;
-        function kioskJoyWatchConn(start) {
-            const live = document.getElementById('kiosk-joy-live');
-            const conn = document.getElementById('kiosk-joy-conn');
-            if (!live || !conn) return;
-            const update = () => {
-                const empty = !!live.querySelector('.joy-live-empty');
-                conn.textContent = empty ? 'No' : 'Yes';
-                conn.style.color = empty ? '#888' : '#7cf57c';
-            };
-            if (start) {
-                update();
-                if (!_kioskJoyConnObserver) {
-                    _kioskJoyConnObserver = new MutationObserver(update);
-                }
-                _kioskJoyConnObserver.observe(live, { childList: true, subtree: true });
-            } else if (_kioskJoyConnObserver) {
-                _kioskJoyConnObserver.disconnect();
-            }
-        }
-        
         // ─────────────────────────────────────────────────────────────────────
         // AP Info
         // ─────────────────────────────────────────────────────────────────────
@@ -851,19 +826,6 @@
             updateWifiList();
         }
 
-        function getSignalBars(signal) {
-            const bars = signal > -50 ? 4 : signal > -60 ? 3 : signal > -70 ? 2 : 1;
-            return [1,2,3,4].map(i =>
-                '<span style="height:' + (i*5) + 'px;opacity:' + (i<=bars?1:0.3) + '"></span>'
-            ).join('');
-        }
-        
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
-        
         function selectWifi(ssid, security) {
             if (security === 'open') { connectWifiDirect(ssid); return; }
             closeWifiPopup();

@@ -56,6 +56,7 @@
 #include <rclcpp/utilities.hpp>
 #include <rclcpp_components/register_node_macro.hpp>
 #include <regex>
+#include <sensor_msgs/distortion_models.hpp>
 #include <sensor_msgs/image_encodings.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/compressed_image.hpp>
@@ -137,6 +138,7 @@ private:
     cv::Mat map1, map2;
     int src_w = 0, src_h = 0;
     int out_w = 0, out_h = 0;
+    sensor_msgs::msg::CameraInfo info;  // of the straightened picture
   };
   mutable std::mutex undistort_mutex_;
   UndistortMaps undistort_maps_;
@@ -748,6 +750,7 @@ CameraNode::process(libcamera::Request *const request)
       auto msg_img = std::make_unique<sensor_msgs::msg::Image>();
       auto msg_img_compressed = std::make_unique<sensor_msgs::msg::CompressedImage>();
 
+      bool straightened = false;
       if (format_type(cfg.pixelFormat) == FormatType::RAW) {
         // raw uncompressed image
         assert(buffer_info[buffer].size == bytesused);
@@ -785,6 +788,7 @@ CameraNode::process(libcamera::Request *const request)
             cv_img->image = undistorted;
             *msg_img = *cv_img->toImageMsg();
             msg_img->header = hdr;
+            straightened = true;
           }
           catch (const cv_bridge::Exception &e) {
             RCLCPP_ERROR_STREAM(get_logger(), "undistort failed: " << e.what());
@@ -823,6 +827,10 @@ CameraNode::process(libcamera::Request *const request)
       pub_image_compressed->publish(std::move(msg_img_compressed));
 
       sensor_msgs::msg::CameraInfo ci = cim.getCameraInfo();
+      if (straightened && !cim.isCalibrated()) {  // a calibration of the user's own comes first
+        std::lock_guard<std::mutex> lock(undistort_mutex_);
+        ci = undistort_maps_.info;
+      }
       ci.header = hdr;
       pub_ci->publish(ci);
     }
@@ -848,6 +856,51 @@ CameraNode::process(libcamera::Request *const request)
   }
 }
 
+// camera_info of the straightened picture. dist_scale below 1 leaves a part of the lens's bend in it,
+// so the numbers of the lens do not fit: these five say where this picture shows a direction. Taken
+// from dots all over the picture: from the dot back into the lens's own picture, from there to the
+// direction it really came from. The five are linear in such pairs, least squares gives them.
+static sensor_msgs::msg::CameraInfo
+straightened_info(const cv::Mat &camera_matrix, const cv::Mat &lens, const cv::Mat &taken_out,
+                  const cv::Mat &new_camera_matrix, int width, int height)
+{
+  const cv::Mat_<double> k = new_camera_matrix;
+  std::vector<cv::Point3d> dots, rays;
+  std::vector<cv::Point2d> raw, back, directions;
+  for (int v = 0; v < height; v += 8)
+    for (int u = 0; u < width; u += 8)
+      dots.emplace_back((u - k(0, 2)) / k(0, 0), (v - k(1, 2)) / k(1, 1), 1.0);
+  const cv::Vec3d zero;
+  cv::projectPoints(dots, zero, zero, camera_matrix, taken_out, raw);
+  cv::undistortPoints(raw, directions, camera_matrix, lens, cv::noArray(), cv::noArray(),
+                      cv::TermCriteria(cv::TermCriteria::COUNT | cv::TermCriteria::EPS, 100, 1e-9));
+  cv::convertPointsToHomogeneous(directions, rays);
+  cv::projectPoints(rays, zero, zero, camera_matrix, lens, back);
+
+  cv::Mat a, b, d;
+  for (size_t i = 0; i < dots.size(); ++i) {
+    // the farthest corners lie beyond what the lens's numbers can tell
+    if (cv::norm(back[i] - raw[i]) > 0.5)
+      continue;
+    const double x = directions[i].x, y = directions[i].y, r2 = x * x + y * y, r4 = r2 * r2, r6 = r4 * r2;
+    a.push_back(cv::Mat(cv::Matx<double, 1, 5>(x * r2, x * r4, 2 * x * y, r2 + 2 * x * x, x * r6)));
+    a.push_back(cv::Mat(cv::Matx<double, 1, 5>(y * r2, y * r4, r2 + 2 * y * y, 2 * x * y, y * r6)));
+    b.push_back(dots[i].x - x);
+    b.push_back(dots[i].y - y);
+  }
+  cv::solve(a, b, d, cv::DECOMP_SVD);
+
+  sensor_msgs::msg::CameraInfo info;
+  info.width = width;
+  info.height = height;
+  info.distortion_model = sensor_msgs::distortion_models::PLUMB_BOB;
+  info.d.assign(d.begin<double>(), d.end<double>());
+  info.k = {k(0, 0), 0, k(0, 2), 0, k(1, 1), k(1, 2), 0, 0, 1};
+  info.r = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  info.p = {k(0, 0), 0, k(0, 2), 0, 0, k(1, 1), k(1, 2), 0, 0, 0, 1, 0};
+  return info;
+}
+
 void
 CameraNode::build_undistort_maps(int src_w, int src_h)
 {
@@ -856,11 +909,11 @@ CameraNode::build_undistort_maps(int src_w, int src_h)
   const double cx = get_parameter("undistort.cx").as_double();
   const double cy = get_parameter("undistort.cy").as_double();
   const double scale = get_parameter("undistort.dist_scale").as_double();
-  const double k1 = get_parameter("undistort.k1").as_double() * scale;
-  const double k2 = get_parameter("undistort.k2").as_double() * scale;
-  const double p1 = get_parameter("undistort.p1").as_double() * scale;
-  const double p2 = get_parameter("undistort.p2").as_double() * scale;
-  const double k3 = get_parameter("undistort.k3").as_double() * scale;
+  const double k1 = get_parameter("undistort.k1").as_double();
+  const double k2 = get_parameter("undistort.k2").as_double();
+  const double p1 = get_parameter("undistort.p1").as_double();
+  const double p2 = get_parameter("undistort.p2").as_double();
+  const double k3 = get_parameter("undistort.k3").as_double();
   const int out_w = static_cast<int>(get_parameter("undistort.out_width").as_int());
   const int out_h = static_cast<int>(get_parameter("undistort.out_height").as_int());
 
@@ -873,7 +926,8 @@ CameraNode::build_undistort_maps(int src_w, int src_h)
     fx,  0.0, cx,
     0.0, fy,  cy,
     0.0, 0.0, 1.0);
-  cv::Mat dist_coeffs = (cv::Mat_<double>(1, 5) << k1, k2, p1, p2, k3);
+  const cv::Mat lens = (cv::Mat_<double>(1, 5) << k1, k2, p1, p2, k3);
+  const cv::Mat dist_coeffs = lens * scale;  // the part of the bend that is taken out
 
   const int dst_w = (out_w > 0) ? out_w : src_w;
   const int dst_h = (out_h > 0) ? out_h : src_h;
@@ -894,12 +948,13 @@ CameraNode::build_undistort_maps(int src_w, int src_h)
   undistort_maps_.src_h = src_h;
   undistort_maps_.out_w = dst_w;
   undistort_maps_.out_h = dst_h;
+  undistort_maps_.info = straightened_info(camera_matrix, lens, dist_coeffs, new_camera_matrix, dst_w, dst_h);
   undistort_enabled_ = true;
 
   RCLCPP_INFO_STREAM(get_logger(),
     "undistort maps built: " << src_w << "x" << src_h
     << " -> " << dst_w << "x" << dst_h
-    << ", k1=" << k1 << " scale=" << scale);
+    << ", k1=" << k1 * scale << " scale=" << scale);
 }
 
 void

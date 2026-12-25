@@ -4,7 +4,8 @@
 # --boot (physicar.sh, before the first launch): checkout and build of the newest
 # version tag, so a networked boot comes up already on the latest version.
 # In the background (physicar.sh, after the launch): only looks for a newer tag —
-# the next boot applies it — and upgrades the physicar pip package.
+# the next boot applies it — and, after the start and then once a day, upgrades the
+# physicar pip package.
 #
 # Safety guarantees:
 #   - checkout -f: an update overwrites local edits in the checkout (DEV=true in
@@ -492,8 +493,48 @@ recover_install() {
 # ── safe_pip_upgrade ─────────────────────────────────────
 safe_pip_upgrade() {
     check_disk_space || return 1
-    # runs every minute: only an upgrade is worth a line in the log
+    # only an upgrade is worth a line in the log
     timeout 60 pip3 install --upgrade --timeout 15 physicar 2>/dev/null | grep '^Successfully installed' || true
+}
+
+# ── fetch_editor ─────────────────────────────────────────
+# A new code-server for a robot (deploy/code-server-pin): over 200 MB, 600 unpacked.
+# So it comes while the robot runs, goes on where it stopped, and then lies ready as
+# /usr/local/lib/code-server-<version>. The next boot patches it and switches to it
+# (converge_codeserver_version in physicar.sh).
+# "slowly": the camera pictures share the Wi-Fi with it, the student's files the card.
+editor_pin() { tr -d '[:space:]' < "$REPO_DIR/deploy/code-server-pin" 2>/dev/null; }
+fetch_editor() { # [slowly]
+    local pin dir file rc web=() card=()
+    pin=$(editor_pin)
+    dir="/usr/local/lib/code-server-$pin"
+    file="$WORKSPACE_DIR/.physicar-editor-$pin.tar.gz"
+    [[ -n "$pin" && ! -d "$dir" ]] || return 0
+    if [[ "${1:-}" == slowly ]]; then
+        web=(--limit-rate 1M)
+        card=(--checkpoint=1000 --checkpoint-action=sleep=1)   # a second's rest every 10 MB
+    fi
+    (( $(df -BM --output=avail "$WORKSPACE_DIR" | tail -1 | tr -d ' M') > 1500 )) || return 1
+    curl -fsSL -C - "${web[@]}" --connect-timeout 15 --speed-limit 1000 --speed-time 60 -o "$file" \
+        "https://github.com/coder/code-server/releases/download/v$pin/code-server-$pin-linux-$(dpkg --print-architecture).tar.gz" 2>/dev/null
+    rc=$?
+    if (( rc == 0 )); then
+        sudo -n rm -rf "$dir.new"
+        sudo -n mkdir "$dir.new"
+        if sudo -n nice -n 19 tar "${card[@]}" -C "$dir.new" --strip-components=1 -xzf "$file" 2>/dev/null \
+           && [[ "$("$dir.new/bin/code-server" --version 2>/dev/null | grep -oEm1 '^[0-9]+\.[0-9]+\.[0-9]+')" == "$pin" ]]; then
+            sync   # all of it is on the card before it gets the name that counts
+            sudo -n mv "$dir.new" "$dir"
+            rm -f "$file"
+            log "code-server $pin is here — the next boot switches to it"
+            return 0
+        fi
+        sudo -n rm -rf "$dir.new"
+    fi
+    # Damaged, or the server has nothing to go on with (22, 33): from the start again.
+    # Everything else is a line that broke: the next round goes on from there.
+    case $rc in 0|22|33) rm -f "$file" ;; esac
+    return 1
 }
 
 # ── re-exec guard ────────────────────────────────────────
@@ -597,6 +638,13 @@ if [[ "${1:-}" == "--boot" ]]; then
     exit 0
 fi
 
+# ── Code-server alone (--editor) ─────────────────────────
+# physicar.sh calls it on a robot that has none that runs.
+if [[ "${1:-}" == "--editor" ]]; then
+    fetch_editor
+    exit
+fi
+
 # ── update_available ─────────────────────────────────────
 # Fetch tags and report whether a newer one exists — WITHOUT touching the
 # working tree. The live tree is only ever moved at boot (--boot).
@@ -606,6 +654,7 @@ update_available() {
     local pattern latest cur
     pattern=$(detect_tag_pattern)
     fetch_tags 30 --force || return 1
+    ONLINE=1
     latest=$(git -C "$REPO_DIR" tag -l "$pattern" --sort=-version:refname | head -1)
     [[ -n "$latest" ]] || return 1
     cur=$(git -C "$REPO_DIR" rev-parse HEAD 2>/dev/null)
@@ -622,10 +671,13 @@ recover_install
 
 # Initial delay: let build + launch stabilize first
 sleep 120
+ONLINE=""; PIP_NEXT=0
 
 while true; do
     # Re-source .env every iteration — DEV=true added mid-run must take effect
-    # without a reboot (env inherited at boot would otherwise stay stale).
+    # without a reboot (env inherited at boot would otherwise stay stale), and
+    # so must a line that was taken out.
+    unset DEV
     ENV_FILE="$WORKSPACE_DIR/userdata/.env"
     if [ -f "$ENV_FILE" ] && bash -n "$ENV_FILE" 2>/dev/null; then
         set -a; . "$ENV_FILE"; set +a
@@ -648,8 +700,17 @@ while true; do
     if update_available; then
         log "update available — applies at next boot"
     fi
+    # (a simulator has no such link: its code-server lies elsewhere, deploy/sim/codeserver.sh)
+    if [[ -L /usr/local/lib/code-server \
+          && ! /usr/local/lib/code-server -ef "/usr/local/lib/code-server-$(editor_pin)" ]]; then
+        fetch_editor slowly
+    fi
 
-    safe_pip_upgrade
+    # once a day is enough for the package (pip costs seconds of a core); the first time with internet
+    if [[ -n "$ONLINE" ]] && (( SECONDS >= PIP_NEXT )); then
+        safe_pip_upgrade
+        PIP_NEXT=$(( SECONDS + 86400 ))
+    fi
 
     sleep "$INTERVAL"
 done

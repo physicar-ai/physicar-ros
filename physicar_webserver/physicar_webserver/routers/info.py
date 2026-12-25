@@ -51,7 +51,7 @@ def _get_mode() -> str:
     return 'real'
 
 
-# Generation: cloud sim injects PHYSICAR_GENERATION ('physicar'|'physicar2'|…).
+# Generation: cloud sim injects PHYSICAR_GENERATION, the kit's generation key.
 # Numeric suffix = generation number, no suffix ('physicar') = gen 1. Real devices have no env → 1.
 _gen_key = os.environ.get("PHYSICAR_GENERATION", "physicar")
 _gen_num = int(_gen_key[8:]) if _gen_key.startswith("physicar") and _gen_key[8:].isdigit() else 1

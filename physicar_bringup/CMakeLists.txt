@@ -39,9 +39,9 @@ install(TARGETS
 # Install Python package (symlinked with --symlink-install)
 ament_python_install_package(${PROJECT_NAME})
 
-# Data files (launch, config, params, sounds, shell scripts)
+# Data files (launch, config, sounds, shell scripts)
 install(
-  DIRECTORY launch config param sounds scripts
+  DIRECTORY launch config sounds scripts
   DESTINATION share/${PROJECT_NAME}
   PATTERN "*.pyc" EXCLUDE
 )

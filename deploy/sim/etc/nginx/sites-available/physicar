@@ -228,10 +228,6 @@ server {
         try_files /face.html =503;
     }
 
-    # Legacy path (pre-rename bookmarks). /app itself is served by FastAPI
-    # (with cache-busted asset URLs) via the explicit-prefix location below.
-    location = /studio { return 302 /app; }
-
     # ── Streaming drive control (WebSocket write streams) ──
     # Regex locations are order-sensitive — this must precede the FastAPI catch-all
     location ~ ^/(speed|steering)/stream$ {
@@ -307,15 +303,15 @@ server {
 
         proxy_connect_timeout 60s;
         proxy_send_timeout 300s;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 660s;   # POST /speed with a duration (up to 600 s) answers when the drive is over
 
         error_page 502 503 504 = @fastapi_offline;
     }
 
     # ── Root (/) ──
     # entrypoint.sh copies the deploy snippet root-code.conf (code-server
-    # proxy + legacy /code) to /tmp/pc-root.conf BEFORE nginx starts (same
-    # runtime-file pattern as /tmp/pc-gate.map).
+    # proxy) to /tmp/pc-root.conf BEFORE nginx starts (same runtime-file
+    # pattern as /tmp/pc-gate.map).
     include /tmp/pc-root.conf;
 
     location @fastapi_offline {

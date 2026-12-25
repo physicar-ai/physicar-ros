@@ -67,9 +67,9 @@ sed -i 's|status("Disconnected");|status("Reconnecting..."); setTimeout(function
 
 # code-server — serves `/` on the sim. Installed into the image; supervisord
 # starts it on boot.
-# deploy/code-server-version is the single source of truth — bake it here;
+# deploy/code-server-pin is the single source of truth — bake it here;
 # entrypoint.sh converges already-installed sims to the same pin every boot.
-CS_PIN=$(tr -d '[:space:]' < "$PHYSICAR_ROS_DIR/deploy/code-server-version" 2>/dev/null || true)
+CS_PIN=$(tr -d '[:space:]' < "$PHYSICAR_ROS_DIR/deploy/code-server-pin" 2>/dev/null || true)
 if ! command -v code-server &>/dev/null; then
   echo "  Installing code-server ${CS_PIN:-latest}..."
   curl -fsSL https://code-server.dev/install.sh | sh -s -- ${CS_PIN:+--version="$CS_PIN"}
@@ -136,8 +136,12 @@ patch_codeserver_webview_media || true
 # same IDE out of the box.
 echo "  Installing code-server extensions..."
 for EXT_ID in physicar.physicar-ext ms-python.python ms-python.debugpy ms-toolsai.jupyter redhat.vscode-xml redhat.vscode-yaml formulahendry.code-runner; do
-  sudo -u physicar code-server --install-extension "$EXT_ID" \
-    || echo "  [ext] WARNING: $EXT_ID install failed (open-vsx unreachable?)"
+  # Four tries: once, 50 minutes after a release of physicar-ext, Open VSX answered 404 for it and right again a minute later (2026-12-24)
+  for try in 1 2 3 4; do
+    sudo -u physicar code-server --install-extension "$EXT_ID" && break
+    echo "  [ext] WARNING: $EXT_ID install failed (attempt $try/4, open-vsx unreachable?)"
+    [ $try = 4 ] || sleep 30
+  done
 done
 
 # Also clone physicar-ext as a built-in — built-in extensions have no Uninstall
@@ -146,7 +150,8 @@ done
 # so release freshness is unchanged; this layer activates only in sessions where the user copy was removed.
 # entrypoint.sh refreshes the copy at every boot.
 CS_VSCODE=$(find /usr/lib /usr/local/lib -path '*code-server*/lib/vscode' -maxdepth 5 -type d 2>/dev/null | head -1)
-EXT_USER_DIR=$(ls -d /home/physicar/.local/share/code-server/extensions/physicar.physicar-ext-* 2>/dev/null | sort | tail -1)
+EXT_USER_DIR=$(ls -d /home/physicar/.local/share/code-server/extensions/physicar.physicar-ext-* 2>/dev/null | sort | tail -1 || true)
+[ -n "$EXT_USER_DIR" ] || { echo "ERROR: physicar-ext could not be installed from Open VSX - no image without the panel"; exit 1; }
 if [ -n "$CS_VSCODE" ] && [ -n "$EXT_USER_DIR" ]; then
   rm -rf "$CS_VSCODE/extensions/physicar-ext-builtin"
   cp -r "$EXT_USER_DIR" "$CS_VSCODE/extensions/physicar-ext-builtin"
@@ -301,7 +306,7 @@ PIP_VERSIONS="$SCRIPT_DIR/pip-versions.txt"
 # 2026-10-17: torch 2.14.1 + cuda-toolkit on a fresh image). Same order as install-real.sh.
 # torchvision comes from the same index in the same step: ultralytics imports it, and a PyPI
 # torchvision next to a CPU torch has no matching C++ ops ("operator torchvision::nms does not
-# exist" — lyrical canary 2026-10-17).
+# exist", 2026-10-17).
 echo "  Installing CPU torch + torchvision..."
 sudo -u physicar env PIP_CONSTRAINT="/etc/pip/constraints.txt $PIP_VERSIONS" python3 -m pip install --user \
   'torch~=2.11' torchvision --index-url https://download.pytorch.org/whl/cpu
@@ -420,7 +425,7 @@ touch "$PHYSICAR_ROS_DIR/physicar_lidar/COLCON_IGNORE" 2>/dev/null || true
 sudo -u physicar ln -sfn "$PHYSICAR_ROS_DIR" /home/physicar/physicar-ros
 
 # git safe directories
-sudo -u physicar git config --global --add safe.directory "$PHYSICAR_ROS_DIR"
+sudo -u physicar git config --global --replace-all safe.directory "$PHYSICAR_ROS_DIR" "^$PHYSICAR_ROS_DIR\$"
 
 # ┌─────────────────────────────────────────────────────────────────────────────┐
 # │  6. Bashrc + Build                                                         │

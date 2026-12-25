@@ -134,7 +134,7 @@ if not os.path.exists(user_path) or merged != user:
 PYSET
 # If settings.json is root-owned (legacy of the golden bake's root cp),
 # code-server (physicar) fails to save settings with EACCES (including the
-# moment an extension such as Claude Code writes a settings key). The
+# moment an extension writes a settings key). The
 # entrypoint runs as physicar, so repair with sudo — polluted instances
 # heal on every boot.
 sudo chown physicar:physicar /home/physicar/.local/share/code-server/User \
@@ -146,13 +146,17 @@ sudo chown physicar:physicar /home/physicar/.local/share/code-server/User \
 # file was deleted or renamed (updates, student edits) would otherwise
 # accumulate forever. Background — boot must not wait. A false delete is
 # harmless (recompiles lazily); the cache stays bounded by the live sources.
+# About 15,000 files: no program is started for each of them (five were, and
+# kept a robot busy for 2-4 minutes after every start), and the start has the
+# card to itself first.
 (
+  sleep 60
   CACHE="/opt/physicar/pycache"
   if [ -d "$CACHE" ]; then
     find "$CACHE" -name '*.pyc' 2>/dev/null | while IFS= read -r pyc; do
       rel="${pyc#"$CACHE"}"
-      src="$(dirname "$rel")/$(basename "$pyc" | cut -d. -f1).py"
-      [ -f "$src" ] || rm -f "$pyc"
+      name="${rel##*/}"
+      [ -f "${rel%/*}/${name%%.*}.py" ] || rm -f "$pyc"
     done
     find "$CACHE" -type d -empty -delete 2>/dev/null
   fi

@@ -44,7 +44,8 @@ sudo reboot
 ### Create a distributable SD image
 
 Clone a set-up robot to a flashable image. Run on the robot with a USB drive
-plugged in (wiped to exFAT, holds the output; needs `>= max(SD size, used x1.6)`).
+plugged in (wiped to exFAT, holds the output). It must be larger than the SD card
+and at least 1.6 times the space in use on it.
 
 ```bash
 sudo bash /opt/physicar/src/physicar-ros/deploy/create-real-image.sh
@@ -161,7 +162,8 @@ paths:
    copy changed: snap chromium kiosk policy, NM dispatcher hook (root-owned
    file requirement), the cloud-init host name drop-in, the PWM overlay dtbo
    (recompiled; both apply next boot),
-   code-server binary (pinned by `deploy/code-server-version`), code-server
+   code-server binary (pinned by `deploy/code-server-pin`; `updater.sh` fetches a new
+   one while the robot runs, the next boot switches to it), code-server
    webview patches and settings merge, DDS sysctl values, Jupyter kernel file.
 3. **Install-only — NOT updatable in the field.** Changing any of these
    requires a new SD image: apt/pip package set (except the `physicar`

@@ -593,9 +593,9 @@ echo "[6/7] Service setup..."
 
 systemctl enable --now avahi-daemon
 
-# code-server — deploy/code-server-version is the single source of truth. Only the
+# code-server — deploy/code-server-pin is the single source of truth. Only the
 # initial install happens here; physicar.sh converges already-installed devices to the same pin every boot.
-CS_PIN=$(tr -d '[:space:]' < "$PHYSICAR_ROS_DIR/deploy/code-server-version" 2>/dev/null || true)
+CS_PIN=$(tr -d '[:space:]' < "$PHYSICAR_ROS_DIR/deploy/code-server-pin" 2>/dev/null || true)
 if [ ! -f /usr/local/bin/code-server ]; then
   curl -fsSL https://code-server.dev/install.sh | sh -s -- --method=standalone --prefix=/usr/local ${CS_PIN:+--version="$CS_PIN"}
   rm -rf /root/.cache/code-server   # the archive it keeps (over 200 MB)
@@ -699,7 +699,7 @@ else
 fi
 
 # nginx (www-data) needs to traverse /home/physicar to serve static files
-# (studio.html, login.html, etc.). Ubuntu defaults home dirs to 750.
+# (login.html, moved.html, etc.). Ubuntu defaults home dirs to 750.
 # Add www-data to physicar group so nginx can traverse without opening to all users.
 usermod -aG physicar www-data
 

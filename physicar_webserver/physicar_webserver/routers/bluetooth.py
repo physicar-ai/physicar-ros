@@ -7,7 +7,6 @@ existing network surface.
 """
 
 import asyncio
-import os
 import re
 import subprocess
 from typing import Optional

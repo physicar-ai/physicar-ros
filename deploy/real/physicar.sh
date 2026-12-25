@@ -817,15 +817,19 @@ sudo chmod 644 /etc/nginx/html/boot_token
 # map's own words (default, hostnames, include, volatile). Every character but
 # a letter or digit is escaped for PCRE ("\x" is that character), and that
 # backslash once more for nginx's quoted string, where '\' '"' "'" also need one.
+# With a second argument each of these characters may come as %XX as well: nginx
+# takes ?password= as it was sent, and programs encode different ones of them.
 nginx_exact_key() {
-  local LC_ALL=C s="$1" out="" c i
+  local LC_ALL=C s="$1" out="" c i k
   for (( i=0; i<${#s}; i++ )); do
     c="${s:i:1}"
     case "$c" in
-      [A-Za-z0-9]) out+="$c" ;;
-      \\|\"|\') out+="\\\\\\$c" ;;
-      *) out+="\\\\$c" ;;
+      [A-Za-z0-9]) out+="$c"; continue ;;
+      \\|\"|\') k="\\\\\\$c" ;;
+      *) k="\\\\$c" ;;
     esac
+    [ -z "${2:-}" ] || printf -v k '(?:%s|%%(?i:%02x))' "$k" "'$c"
+    out+="$k"
   done
   printf '"~^%s$"' "$out"
 }
@@ -860,7 +864,7 @@ publish_nginx_map() {
   return 0
 }
 
-publish_nginx_map /etc/nginx/conf.d/physicar_password.map "$(nginx_exact_key "$PASSWORD") 1;" || true
+publish_nginx_map /etc/nginx/conf.d/physicar_password.map "$(nginx_exact_key "$PASSWORD" encoded) 1;" || true
 publish_nginx_map /etc/nginx/conf.d/physicar_session.map \
   "$(nginx_exact_key "$(uri_component "$PASSWORD").${BOOT_TOKEN}") 1;" || true
 publish_nginx_map /etc/nginx/conf.d/physicar_boot.map     "\"${BOOT_TOKEN}\" 1;" || true
@@ -1147,16 +1151,20 @@ converge_codeserver_settings "$CODE_USER_DIR/settings.json"
 # code-server is managed by physicar-code.service
 
 # ── code-server version convergence (repo pin, idempotent) ──
-# deploy/code-server-version is the single source of truth — when the installed version
-# differs, install that one and restart the service (so the media/folder/branding
-# re-applies below hit the new bundle). Before raising the pin, download the new
-# release tar and grep that the patch patterns (B/C·folder) and branding paths still
-# hold — with the patterns of the release before as well: at a robot's first start after an
-# update, the new pin meets the functions of the old physicar.sh. So a version that needs new
-# patterns takes two releases: the patterns first, the pin after them.
-# Failure/offline/timeout keeps the current version — never block boot (retried next boot).
+# deploy/code-server-pin is the single source of truth: the version that the patches below are
+# made for. Before raising it, download the new release tar and grep that the patch patterns
+# (B/C·folder) and branding paths still hold.
+# No start waits for it (over 200 MB): updater.sh fetches and unpacks it while the robot runs
+# (fetch_editor), the next start switches over. That start runs this script from the release that
+# raised the pin, so version and patches always belong together, whatever release the robot comes
+# from. (Up to 2.1.11 the file was called code-server-version, and the old script put its version
+# in right after an update, with the old patches.)
+# Here it is only looked at (CS_NEW), the blocks below patch it, switch_codeserver makes it the
+# installed one. A power cut before that: the next start does the same again.
 converge_codeserver_version() {
-  CS_PIN=$(tr -d '[:space:]' < "$PHYSICAR_ROS_DIR/deploy/code-server-version" 2>/dev/null || true)
+  local dir
+  CS_NEW=""
+  CS_PIN=$(tr -d '[:space:]' < "$PHYSICAR_ROS_DIR/deploy/code-server-pin" 2>/dev/null || true)
   # The first --version line can be a config-file creation log line — pick only the version line
   CS_CUR=$(/usr/local/bin/code-server --version 2>/dev/null | grep -oEm1 '^[0-9]+\.[0-9]+\.[0-9]+' || true)
   # nginx serves the workbench bundles from /usr/local/lib/code-server/lib/vscode
@@ -1164,34 +1172,42 @@ converge_codeserver_version() {
   if [ -n "$CS_CUR" ] && [ -d "/usr/local/lib/code-server-$CS_CUR/lib/vscode" ]; then
     sudo ln -sfn "/usr/local/lib/code-server-$CS_CUR" /usr/local/lib/code-server
   fi
-  if [ -n "$CS_PIN" ] && [ "$CS_PIN" != "$CS_CUR" ]; then
-    echo "[code-server] ${CS_CUR:-none} -> $CS_PIN"
-    # a copy that does not run (the power went while it was written) would count as installed
-    sudo rm -rf "/usr/local/lib/code-server-$CS_PIN"
-    # pipefail: `curl | sh` otherwise reports sh's status (0 on an empty download) and the cleanup
-    # below would delete the running version. Verify the installed version before trusting it.
-    if timeout 300 bash -c "set -o pipefail; curl -fsSL https://code-server.dev/install.sh | sudo sh -s -- --method=standalone --prefix=/usr/local --version='$CS_PIN'" \
-       && [ "$(/usr/local/bin/code-server --version 2>/dev/null | grep -oEm1 '^[0-9]+\.[0-9]+\.[0-9]+' || true)" = "$CS_PIN" ]; then
-      echo "[code-server] now $CS_PIN"
-      sudo ln -sf /usr/local/bin/code-server /usr/local/bin/code
-      sudo ln -sfn "/usr/local/lib/code-server-$CS_PIN" /usr/local/lib/code-server
-      # Switch the service to the new version, then remove old version directories
-      # (standalone stacks /usr/local/lib/code-server-<ver> per version — SD card space)
-      # and the archive the install script keeps (over 200 MB per version)
-      sudo systemctl restart physicar-code.service 2>/dev/null || true
-      sync   # the new files are on the card before the old version goes
-      for _d in /usr/local/lib/code-server-*; do
-        if [ -d "$_d" ] && [ "$_d" != "/usr/local/lib/code-server-$CS_PIN" ]; then
-          sudo rm -rf "$_d"
-        fi
-      done
-      sudo rm -rf /root/.cache/code-server
-    else
-      echo "[code-server] WARNING: update failed — keeping ${CS_CUR:-none}"
-    fi
-  fi
+  [ -n "$CS_PIN" ] && [ "$CS_PIN" != "$CS_CUR" ] || return 0
+  dir="/usr/local/lib/code-server-$CS_PIN"
+  # one that does not run is no good: fetched again
+  [ "$("$dir/bin/code-server" --version 2>/dev/null | grep -oEm1 '^[0-9]+\.[0-9]+\.[0-9]+' || true)" = "$CS_PIN" ] || sudo rm -rf "$dir"
+  # without an editor that runs, this start does wait
+  [ -n "$CS_CUR" ] || timeout 300 bash "$PHYSICAR_ROS_DIR/updater.sh" --editor || true
+  [ -d "$dir" ] || return 0
+  echo "[code-server] ${CS_CUR:-none} -> $CS_PIN"
+  CS_NEW="$dir/bin/code-server"
 }
 converge_codeserver_version
+
+# ── Switch to the new code-server ──
+# Called when the blocks below have patched its files: a browser keeps them for a year, unpatched
+# ones as well.
+switch_codeserver() {
+  local d
+  if [ -n "$CS_NEW" ]; then
+    # the panel's built-in copy comes along: when a student removed his own, it is the only one
+    sudo cp -r /usr/local/lib/code-server/lib/vscode/extensions/physicar-ext-* \
+      "/usr/local/lib/code-server-$CS_PIN/lib/vscode/extensions/" 2>/dev/null || true
+    sync   # all of it is on the card before anything leads to it
+    sudo ln -sfn "$CS_NEW" /usr/local/bin/code-server
+    sudo ln -sf /usr/local/bin/code-server /usr/local/bin/code
+    sudo ln -sfn "/usr/local/lib/code-server-$CS_PIN" /usr/local/lib/code-server
+    sudo systemctl restart physicar-code.service 2>/dev/null || true
+    CS_NEW=""; CS_CUR="$CS_PIN"
+    echo "[code-server] now $CS_PIN"
+  fi
+  [ -n "$CS_PIN" ] && [ "$CS_PIN" = "$CS_CUR" ] || return 0
+  # SD card space: the version before (one directory each) goes, and what a power cut left
+  for d in /usr/local/lib/code-server-*; do
+    [ "$d" = "/usr/local/lib/code-server-$CS_PIN" ] || sudo rm -rf "$d"
+  done
+  rm -f "$PHYSICAR_WS"/.physicar-editor-*
+}
 
 # ── Webview microphone/camera patch (idempotent, every boot) ──
 # VS Code's webview iframes don't delegate mic/cam permission, blocking
@@ -1200,7 +1216,7 @@ converge_codeserver_version
 # bundle — so re-apply here on every boot (no-op when already patched).
 patch_codeserver_webview_media() {
   local cs_bin cs_vscode
-  cs_bin=$(readlink -f "$(command -v code-server)" 2>/dev/null) || return 0
+  cs_bin=$(readlink -f "${CS_NEW:-$(command -v code-server)}" 2>/dev/null) || return 0
   cs_vscode=$(dirname "$cs_bin")/../lib/vscode
   [ -d "$cs_vscode/out" ] || cs_vscode=/usr/lib/code-server/lib/vscode
   [ -d "$cs_vscode/out" ] || { echo "[media-patch] vscode bundle not found"; return 0; }
@@ -1244,7 +1260,7 @@ patch_codeserver_webview_media() {
     # sudo: the bundle is root-owned and this section runs as physicar — a
     # bare python3 write dies on PermissionError, silently eaten by `|| true`.
     sudo python3 - "$f" <<'CSPFIX' || true
-import sys, re, hashlib, base64
+import os, sys, re, hashlib, base64
 p = sys.argv[1]
 t = open(p, encoding='utf-8').read()
 m = re.search(r"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", t, re.S)
@@ -1252,7 +1268,8 @@ if m:
     h = base64.b64encode(hashlib.sha256(m.group(1).encode()).digest()).decode()
     new, n = re.subn(r"'sha256-[A-Za-z0-9+/=]+'", "'sha256-%s'" % h, t)
     if n and new != t:
-        open(p, "w", encoding="utf-8").write(new)
+        open(p + ".new", "w", encoding="utf-8").write(new)
+        os.replace(p + ".new", p)   # never half a file, whenever the power goes
         print("[media-patch] CSP hash updated in " + p)
 CSPFIX
   done < <(find "$cs_vscode/out" -path '*webview*/pre/index.html' 2>/dev/null)
@@ -1287,13 +1304,13 @@ patch_codeserver_webview_media || true
 # file, so re-apply every boot (no-op when already patched).
 patch_codeserver_webview_sw() {
   local cs_bin cs_vscode f
-  cs_bin=$(readlink -f "$(command -v code-server)" 2>/dev/null) || return 0
+  cs_bin=$(readlink -f "${CS_NEW:-$(command -v code-server)}" 2>/dev/null) || return 0
   cs_vscode=$(dirname "$cs_bin")/../lib/vscode
   [ -d "$cs_vscode/out" ] || cs_vscode=/usr/lib/code-server/lib/vscode
   f="$cs_vscode/out/vs/workbench/contrib/webview/browser/pre/index.html"
   [ -f "$f" ] || { echo "[sw-patch] pre/index.html not found"; return 0; }
   sudo python3 - "$f" <<'PYSW' || true
-import base64, hashlib, re, sys
+import base64, hashlib, os, re, sys
 p = sys.argv[1]
 src = open(p, encoding="utf-8").read()
 if "ownWorker" in src:
@@ -1315,7 +1332,8 @@ script = script.replace(ready, "let ownWorker;\n\t\t" + ready).replace(send, "as
 out = src[:m.start(2)] + script + src[m.end(2):]
 h = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode()
 out = re.sub(r"script-src 'sha256-[A-Za-z0-9+/=]+'", "script-src 'sha256-" + h + "'", out, count=1)
-open(p, "w", encoding="utf-8", newline="\n").write(out)
+open(p + ".new", "w", encoding="utf-8", newline="\n").write(out)
+os.replace(p + ".new", p)
 print("[sw-patch] webviews hand their files to their own worker")
 PYSW
 }
@@ -1328,14 +1346,14 @@ patch_codeserver_webview_sw || true
 # when the query is absent" fallback in the bundle is the only deterministic fix (same patch as sim entrypoint.sh).
 patch_codeserver_default_folder() {
   local cs_bin cs_vscode wb
-  cs_bin=$(readlink -f "$(command -v code-server)" 2>/dev/null) || return 0
+  cs_bin=$(readlink -f "${CS_NEW:-$(command -v code-server)}" 2>/dev/null) || return 0
   cs_vscode=$(dirname "$cs_bin")/../lib/vscode
   [ -d "$cs_vscode/out" ] || cs_vscode=/usr/lib/code-server/lib/vscode
   wb="$cs_vscode/out/vs/code/browser/workbench/workbench.js"
   [ -f "$wb" ] || { echo "[folder-patch] workbench.js not found"; return 0; }
   grep -q 'pc-default-folder' "$wb" && return 0
   sudo python3 - "$wb" <<'PYFOLD'
-import sys
+import os, sys
 p = sys.argv[1]
 s = open(p, encoding='utf-8').read()
 old = 'new URL(document.location.href).searchParams.forEach'
@@ -1346,7 +1364,8 @@ n = s.count(old)
 if n != 1:
     print('[folder-patch] WARNING: pattern x%d (expected 1) — skipped, default folder inactive' % n)
     sys.exit(0)
-open(p, 'w', encoding='utf-8').write(s.replace(old, new))
+open(p + '.new', 'w', encoding='utf-8').write(s.replace(old, new))
+os.replace(p + '.new', p)
 print('[folder-patch] default folder patched into workbench.js')
 PYFOLD
 }
@@ -1357,17 +1376,19 @@ patch_codeserver_default_folder || true
 # update reverts them — re-cover them every boot for the same reason as the media patch
 # (same logic as install-real.sh's branding block; sudo needed here since we run as physicar).
 brand_codeserver() {
-  local static res media om b64 _svg _png
+  local static root res media om b64 _svg _png
   static="$PHYSICAR_ROS_DIR/physicar_webserver/static"
   [ -f "$static/favicon.ico" ] || return 0
-  res=$(find /usr/lib /usr/local/lib -path '*code-server*/lib/vscode/resources/server' -type d 2>/dev/null | head -1)
-  if [ -n "$res" ]; then
+  root=$(readlink -f "${CS_NEW:-$(command -v code-server)}" 2>/dev/null) || return 0
+  root=${root%/bin/code-server}
+  res="$root/lib/vscode/resources/server"
+  if [ -d "$res" ]; then
     sudo cp "$static/favicon.ico" "$res/favicon.ico"
     sudo cp "$static/img/code-192.png" "$res/code-192.png"
     sudo cp "$static/img/code-512.png" "$res/code-512.png"
   fi
-  media=$(find /usr/lib /usr/local/lib -path '*code-server*/src/browser/media' -type d 2>/dev/null | head -1)
-  if [ -n "$media" ]; then
+  media="$root/src/browser/media"
+  if [ -d "$media" ]; then
     sudo cp "$static/favicon.ico" "$media/favicon.ico"
     b64=$(base64 -w0 "$static/img/code-192.png")
     for _svg in favicon.svg favicon-dark-support.svg; do
@@ -1380,14 +1401,44 @@ brand_codeserver() {
       [ -f "$media/$_png" ] && sudo cp "$static/img/code-512.png" "$media/$_png"
     done
   fi
-  om=$(find /usr/lib /usr/local/lib -path '*code-server*/lib/vscode/out/media' -type d 2>/dev/null | head -1)
-  if [ -n "$om" ] && [ -f "$om/code-icon.svg" ]; then
+  om="$root/lib/vscode/out/media"
+  if [ -f "$om/code-icon.svg" ]; then
     b64=$(base64 -w0 "$static/img/code-192.png")
     printf '<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192"><image width="192" height="192" href="data:image/png;base64,%s"/></svg>' "$b64" | sudo tee "$om/code-icon.svg" >/dev/null
   fi
   return 0
 }
 brand_codeserver || true
+switch_codeserver
+
+# ── Packed copies of the editor's files (idempotent, every boot) ──
+# A browser that opens the work screen for the first time loads over 25 MB of the editor's own
+# files, 20 MB of them in one script. nginx hands out <file>.gz in its place where there is one
+# (gzip_static, sites-available/physicar): a quarter of that. Pages (.html) are not packed, nginx
+# compresses those by itself. Called once per boot, after everything that changes these files.
+# A copy has the time of the file it was made from: with another time the file was changed after
+# it, and the copy goes. New copies get their names when they are whole on the card: browsers
+# keep these files for a year, half a file as well.
+pack_codeserver_files() {
+  sudo nice -n 19 bash <<'PACK'
+cd /usr/local/lib/code-server/lib/vscode 2>/dev/null || exit 0
+new=()
+while IFS= read -r -d '' f; do
+  if [ -e "$f.gz" ]; then
+    [ "$f" -nt "$f.gz" ] || [ "$f" -ot "$f.gz" ] || continue
+    rm -f "$f.gz"
+  fi
+  new+=("$f")
+done < <(find out node_modules -type f -size +20k \( -name '*.js' -o -name '*.css' \
+           -o -name '*.json' -o -name '*.ttf' -o -name '*.wasm' \) -print0)
+[ ${#new[@]} -gt 0 ] || exit 0
+for f in "${new[@]}"; do gzip -9kf -S .gz.new "$f"; done
+sync
+for f in "${new[@]}"; do mv -f "$f.gz.new" "$f.gz"; done
+sync
+echo "[physicar] packed ${#new[@]} files of the editor for the browser"
+PACK
+}
 
 # ── Notification Do-Not-Disturb default seed (idempotent) ──
 # Hide the bottom-right notification popups except errors. DND is not a settings.json
@@ -1483,6 +1534,16 @@ fi
 # session is already open it is not disturbed — the new version applies on
 # the next extension-host start. Fully offline boots skip and retry next boot.
 (
+  # Where the built-in clone stands while the update below runs. Not in extensions/ itself:
+  # there every folder counts as built in, whatever its name.
+  _ext_aside=/usr/local/lib/physicar-ext-builtin.old
+  ext_clone_back() {
+    CS_VSCODE=$(readlink -f /usr/local/lib/code-server/lib/vscode)
+    [ -n "$CS_VSCODE" ] && [ -d "$_ext_aside" ] || return 0
+    [ -d "$CS_VSCODE/extensions/physicar-ext-builtin" ] || sudo mv "$_ext_aside" "$CS_VSCODE/extensions/physicar-ext-builtin"
+    sudo rm -rf "$_ext_aside"
+  }
+  ext_clone_back   # a power cut during the last update left it there
   # Wait for code-server to be up (also lets the version-convergence step
   # above finish swapping binaries first).
   for i in $(seq 1 60); do
@@ -1507,7 +1568,7 @@ fi
     if curl -sf -m 5 -o /dev/null https://open-vsx.org; then _ext_online=true; break; fi
     sleep 20
   done
-  CS_VSCODE=$(find /usr/lib /usr/local/lib -path '*code-server*/lib/vscode' -maxdepth 5 -type d 2>/dev/null | head -1)
+  CS_VSCODE=$(readlink -f /usr/local/lib/code-server/lib/vscode)
   if $_ext_online; then
     _ext_cur=$(/usr/local/bin/code-server --list-extensions --show-versions 2>/dev/null \
                | grep '^physicar.physicar-ext@' | cut -d@ -f2)
@@ -1516,16 +1577,15 @@ fi
     # "Incompatible", but code-server 4.131 prints it as "Error while installing
     # extension physicar.physicar-ext: [object Object]" — nothing to match, so
     # the update silently never happened (found on the sim fleet 2026-09-17,
-    # same code-server, same clone). Drop the clone first — the update is then a
-    # plain user install — and the clone step below re-creates it from the
-    # freshest user copy (the user copy always exists: install-real.sh installs
-    # it, and this very command reinstalls it if a student removed it).
+    # same code-server, same clone). Put the clone aside meanwhile: the update
+    # is then a plain user install. Never delete it: a student may have removed
+    # his own copy, and the download may fail.
     # Major line = the robot software's own major (updater.sh follows v<major>.* tags
     # the same way): a v1.x robot installs physicar-ext 1.x only.
     _ext_major=$(git -C "$PHYSICAR_ROS_DIR" describe --tags --abbrev=0 HEAD 2>/dev/null | sed -n 's/^v\([0-9]\+\)\..*/\1/p')
     _ext_major="${_ext_major:-1}"
     # Only versions of the same major line are eligible: the extension's major
-    # tracks the platform generation (physicar → 1.x, physicar2 → 2.x), so a
+    # tracks the platform generation, so a
     # newer major published for a later generation never lands here.
     _ext_want=$(timeout 15 curl -sf https://open-vsx.org/api/physicar/physicar-ext 2>/dev/null \
       | python3 -c '
@@ -1538,7 +1598,10 @@ for v in json.load(sys.stdin).get("allVersions", {}):
         vs.append(tuple(int(x) for x in p))
 print(".".join(map(str, max(vs))) if vs else "")' "$_ext_major" 2>/dev/null)
     if [ -n "$_ext_want" ]; then
-      [ -n "$CS_VSCODE" ] && sudo rm -rf "$CS_VSCODE/extensions/physicar-ext-builtin" 2>/dev/null
+      if [ -n "$CS_VSCODE" ] && [ -d "$CS_VSCODE/extensions/physicar-ext-builtin" ]; then
+        sudo rm -rf "$_ext_aside"
+        sudo mv "$CS_VSCODE/extensions/physicar-ext-builtin" "$_ext_aside"
+      fi
       _ext_out=$(timeout 60 /usr/local/bin/code-server --install-extension "physicar.physicar-ext@$_ext_want" --force 2>&1) || true
       # everything but the noise: when it fails, the reason stands in a line of its own
       echo "$_ext_out" | grep -v '^[[:space:]]*$\|^[[:space:]]*at \|^Installing extension\|DeprecationWarning\|--trace-deprecation' | head -4 | sed 's/^/[physicar] ext: /'
@@ -1556,6 +1619,7 @@ print(".".join(map(str, max(vs))) if vs else "")' "$_ext_major" 2>/dev/null)
       sudo systemctl restart physicar-code 2>/dev/null || true
     fi
   fi
+  ext_clone_back
   # Built-in baseline clone: an Uninstall-proof copy inside code-server's own
   # extensions dir, so removing the user copy never kills the extension. A
   # code-server update replaces lib/vscode and wipes this copy — re-clone
@@ -1615,7 +1679,7 @@ BUILD_LOCK="/tmp/.physicar-build.lock"
 # Marker the updater keeps while its own build is in flight (see updater.sh)
 UPDATER_BUILDING="/tmp/.physicar-build-pending"
 
-git config --global --add safe.directory "$PHYSICAR_ROS_DIR" 2>/dev/null || true
+git config --global --replace-all safe.directory "$PHYSICAR_ROS_DIR" "^$PHYSICAR_ROS_DIR\$" 2>/dev/null || true   # one line, not one more at every start
 
 clean_build() {
     echo "[physicar] Running clean build..."
@@ -1678,13 +1742,8 @@ if [ "$DEV" != "true" ] && [ -f "$PHYSICAR_ROS_DIR/updater.sh" ]; then
         if sudo -n nginx -t >/dev/null 2>&1; then
             sudo -n systemctl reload nginx >/dev/null 2>&1 || true
         fi
-        # code-server pin · webview patches · branding · settings from the NEW checkout —
-        # the blocks above ran with the old pin before this update (2026-10-14: a raised
-        # pin landed one boot late). All idempotent; the version step restarts the service.
-        converge_codeserver_version || true
-        patch_codeserver_webview_media || true
-        patch_codeserver_webview_sw || true
-        patch_codeserver_default_folder || true
+        # branding · settings from the NEW checkout — the blocks above ran before this update.
+        # Idempotent. (A raised code-server pin counts from the next start, see its block.)
         brand_codeserver || true
         converge_codeserver_settings "$CODE_USER_DIR/settings.json" || true
         # physicar-code.service is a symlink into the checkout as well: systemd still
@@ -1698,6 +1757,8 @@ if [ "$DEV" != "true" ] && [ -f "$PHYSICAR_ROS_DIR/updater.sh" ]; then
         DISPLAY=:1 bash "$PHYSICAR_ROS_DIR/deploy/vnc/set-wallpaper.sh" &>/dev/null &
     fi
 fi
+
+pack_codeserver_files &
 
 # Build only once on first boot (or if install/ is missing)
 if [ ! -d "$PHYSICAR_WS/install" ]; then
@@ -1761,13 +1822,17 @@ cleanup_stray_nodes() {
 # file was deleted or renamed (updates, student edits) would otherwise
 # accumulate forever. Background — boot must not wait. A false delete is
 # harmless (recompiles lazily); the cache stays bounded by the live sources.
+# About 15,000 files: no program is started for each of them (five were, and
+# kept a robot busy for 2-4 minutes after every start), and the start has the
+# card to itself first.
 (
+  sleep 60
   CACHE="/opt/physicar/pycache"
   if [ -d "$CACHE" ]; then
     find "$CACHE" -name '*.pyc' 2>/dev/null | while IFS= read -r pyc; do
       rel="${pyc#"$CACHE"}"
-      src="$(dirname "$rel")/$(basename "$pyc" | cut -d. -f1).py"
-      [ -f "$src" ] || rm -f "$pyc"
+      name="${rel##*/}"
+      [ -f "${rel%/*}/${name%%.*}.py" ] || rm -f "$pyc"
     done
     find "$CACHE" -type d -empty -delete 2>/dev/null
   fi

@@ -924,7 +924,7 @@ async def _build_snapshot() -> dict:
     try:
         saved = await _asyncio.to_thread(_wifi_saved_list_blocking)
         snap["saved"] = [_dump(s) for s in saved]
-    except Exception as e:
+    except Exception:
         snap["saved"] = []
 
     # Bluetooth: adapter status + paired list (fast).  Discovery is excluded
@@ -934,7 +934,7 @@ async def _build_snapshot() -> dict:
         snap["bt_status"] = _dump(await _asyncio.to_thread(_run_coro, _bt.status))
         bt_devs = await _asyncio.to_thread(_run_coro, _bt.devices)
         snap["bt_devices"] = [_dump(d) for d in bt_devs]
-    except Exception as e:
+    except Exception:
         snap["bt_status"] = None
         snap["bt_devices"] = []
     return snap

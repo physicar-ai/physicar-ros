@@ -12,7 +12,6 @@ from concurrent.futures import ThreadPoolExecutor
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
-from geometry_msgs.msg import Twist
 from std_msgs.msg import Float64
 from std_srvs.srv import Trigger
 
@@ -77,7 +76,6 @@ class ROSBridge:
         self._steering_pub = None
         self._pan_pub = None
         self._tilt_pub = None
-        self._cmd_vel_pub = None
         
         # Service clients
         self._get_calibration_client = None
@@ -92,12 +90,7 @@ class ROSBridge:
 
         # Thread pool for async service calls
         self._executor = ThreadPoolExecutor(max_workers=4)
-        
-        # State tracking
-        self._last_cmd_vel = {'linear_x': 0.0, 'angular_z': 0.0, 'time': 0.0}
-        self._last_pan = 0.0
-        self._last_tilt = 0.0
-    
+
     def init(self, node: Node = None) -> bool:
         """Initialize ROS2 publishers and service clients.
         
@@ -124,9 +117,6 @@ class ROSBridge:
             self._steering_pub = self._node.create_publisher(Float64, '/steering', qos)
             self._pan_pub = self._node.create_publisher(Float64, '/camera/pan', qos)
             self._tilt_pub = self._node.create_publisher(Float64, '/camera/tilt', qos)
-            
-            # High-level control (Ackermann conversion in driver)
-            self._cmd_vel_pub = self._node.create_publisher(Twist, '/cmd_vel', qos)
             
             # Service clients (calibration) — real only (no servo in SIM)
             if HAS_CALIBRATION_SERVICES and not is_sim_mode():
@@ -353,7 +343,6 @@ class ROSBridge:
         msg = Float64()
         msg.data = float(angle)
         self._pan_pub.publish(msg)
-        self._last_pan = angle
         return True
     
     def publish_tilt(self, angle: float) -> bool:
@@ -364,43 +353,12 @@ class ROSBridge:
         msg = Float64()
         msg.data = float(angle)
         self._tilt_pub.publish(msg)
-        self._last_tilt = angle
         return True
     
-    # ========================================================================
-    # Publishers - High-level control
-    # ========================================================================
-    
-    def publish_cmd_vel(self, linear_x: float, angular_z: float) -> bool:
-        """Publish velocity command to /cmd_vel (Ackermann conversion in driver)."""
-        if not self._cmd_vel_pub:
-            return False
-        
-        msg = Twist()
-        msg.linear.x = float(linear_x)
-        msg.angular.z = float(angular_z)
-        self._cmd_vel_pub.publish(msg)
-        
-        self._last_cmd_vel = {
-            'linear_x': linear_x,
-            'angular_z': angular_z,
-            'time': time.time()
-        }
-        return True
+    def steering_and_camera_connected(self) -> bool:
+        """Does something listen to steering, pan and tilt?"""
+        return all(p and p.get_subscription_count() for p in (self._steering_pub, self._pan_pub, self._tilt_pub))
 
-    # ========================================================================
-    # State Getters
-    # ========================================================================
-    
-    def get_last_cmd_vel(self) -> Dict[str, float]:
-        return self._last_cmd_vel.copy()
-    
-    def get_pan(self) -> float:
-        return self._last_pan
-    
-    def get_tilt(self) -> float:
-        return self._last_tilt
-    
     # ========================================================================
     # Service Helpers
     # ========================================================================
@@ -531,17 +489,3 @@ def get_ros_bridge() -> ROSBridge:
     if _ros_bridge is None:
         _ros_bridge = ROSBridge()
     return _ros_bridge
-
-
-def init_ros_bridge() -> bool:
-    """Initialize the global ROSBridge instance."""
-    bridge = get_ros_bridge()
-    return bridge.init()
-
-
-def shutdown_ros_bridge():
-    """Shutdown the global ROSBridge instance."""
-    global _ros_bridge
-    if _ros_bridge:
-        _ros_bridge.shutdown()
-        _ros_bridge = None

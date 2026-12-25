@@ -48,6 +48,7 @@ Configured via the `.env` file (`/opt/physicar/userdata/.env`).
 | Name | Kind | Type | Description |
 |------|------|------|-------------|
 | `/camera/image_raw` | topic | [`Image`](https://docs.ros.org/en/lyrical/p/sensor_msgs/msg/Image.html) | Camera image (RGB, undistorted 480×360) |
+| `/camera/camera_info` | topic | [`CameraInfo`](https://docs.ros.org/en/lyrical/p/sensor_msgs/msg/CameraInfo.html) | Focal length, centre and lens distortion of that image |
 | `/battery_state` | topic | [`BatteryState`](https://docs.ros.org/en/lyrical/p/sensor_msgs/msg/BatteryState.html) | Battery state (1 Hz) |
 | `/imu` | topic | [`Imu`](https://docs.ros.org/en/lyrical/p/sensor_msgs/msg/Imu.html) | IMU (50 Hz) — orientation not provided (all zero) |
 | `/odom` | topic | [`Odometry`](https://docs.ros.org/en/lyrical/p/nav_msgs/msg/Odometry.html) | Odometry |
@@ -75,6 +76,8 @@ A browser may use the API only from the robot's own pages: a request whose `Orig
 ### Sensor Queries
 
 Query endpoints support real-time streaming via `?stream=true` (camera uses MJPEG, others use SSE).
+
+`/odom`, `/battery`, `/imu`, `/lidar` and `/camera` answer 503 while nothing has come from their sensor. On the real robot all but `/battery` also do so when nothing new has come for 1 s (`/odom` needs the LiDAR as well): a program must not drive on with an old value.
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -120,7 +123,7 @@ Command-based playback on the robot speaker (played in the browser viewer in SIM
 - Path rules
     - nginx strips `/myapp` from `/myapp/` requests and forwards them to the app (5000). So the app only needs to be written relative to its own root (`/`).
     - Write HTML links, static resources, redirects, and `fetch` as **relative paths**. Absolute paths (`/...`) point outside `/myapp/` and will break.
-- Auto-start: the **startup script** `/opt/physicar/userdata/startup.sh` runs **once per boot, when the robot's web API is up**, **from `~/physicar_ws`** (sim: supervisord program `startup`; real robot: `physicar-startup.service`). It is created empty — put the command in it exactly as you type it in the terminal:
+- Auto-start: the **startup script** `/opt/physicar/userdata/startup.sh` runs **once per boot, when the robot's web API is up** (a real robot also waits for the first camera picture and LiDAR scan, 10 tries at most), **from `~/physicar_ws`** (sim: supervisord program `startup`; real robot: `physicar-startup.service`). It is created empty — put the command in it exactly as you type it in the terminal:
     ```
     python3 ~/physicar_ws/myapp/app.py
     ```
@@ -155,9 +158,9 @@ Built-in tools (`robot.py` → `robot_*`, `utils.py` → `utils_*`; the docstrin
 
 | Tool | What |
 |------|------|
-| `robot_states` | `GET /states` — the full state snapshot (`include` keeps only the listed keys) |
-| `robot_odom`, `robot_battery`, `robot_imu`, `robot_lidar`, `robot_camera` | The sensor GETs 1:1 (`robot_camera` returns the JPEG as an image) |
-| `robot_speed`, `robot_steering`, `robot_camera_pan`, `robot_camera_tilt` | Read without `value`, set with it — radians, m/s, the endpoint's contract (`robot_speed` with `duration` blocks until the drive ends; with `wait=false` it returns at once and the robot keeps driving — a later `wait=false` call without `duration` changes the speed and keeps the end, `notify=true` wakes the chat when the drive ends by itself) |
+| `robot_states` | `GET /states` — the full state snapshot (`include` keeps only the listed keys and names the unknown ones), and the user's programs that run now |
+| `robot_odom`, `robot_battery`, `robot_imu`, `robot_lidar`, `robot_camera` | The sensor GETs 1:1 (`robot_lidar` adds in words how far the way ahead and behind is free and what is nearest on each side, counted from the car's body; `robot_camera` returns the JPEG as an image; with `around=true` the head looks left, ahead and right, and the three looks come side by side in one picture) |
+| `robot_speed`, `robot_steering`, `robot_camera_pan`, `robot_camera_tilt` | Read without `value`, set with it — radians, m/s, the endpoint's contract (`robot_speed` with `duration` blocks until the car stands and tells the way and the turn that the odometry measured and what is free ahead and behind; with `wait=false` it returns at once and the robot keeps driving — a later `wait=false` call without `duration` changes the speed and keeps the way that is left, `notify=true` wakes the chat when the drive ends by itself; `value=0` tells whether the car really stands) |
 | `robot_audio_play`, `robot_audio_stop`, `robot_audio_volume`, `robot_audio` | `/audio/play`, `/audio/stop`, `/audio/volume` (an item with `id`, the master without), `/audio` |
 | `robot_info` | `GET /info` plus the checkout's `VERSION` file — mode, generation (number + key), robot software version, the hardware's part kinds (no brand or model names), software/physical summary, serial |
 | `robot_odom_reset` | `POST /odom/reset` — zero the odometry after the real robot was lifted and set down somewhere else, or to make the current spot the origin (the simulator does it by itself after a teleport) |
@@ -166,7 +169,7 @@ Built-in tools (`robot.py` → `robot_*`, `utils.py` → `utils_*`; the docstrin
 
 ## License
 
-Copyright 2026 **AICASTLE Inc.** "PhysiCar" is a trademark of AICASTLE Inc.
+Copyright 2026 **AI Castle Inc.** "PhysiCar" is a trademark of AI Castle Inc.
 
 This repository is licensed under the **PhysiCar Community License 1.0**. Learn, modify and teach freely with PhysiCar robots and physicar.ai; other commercial use requires a license (support@physicar.ai).
 
@@ -175,5 +178,7 @@ This repository is licensed under the **PhysiCar Community License 1.0**. Learn,
 | `physicar_*` (this project) | PhysiCar Community License 1.0 |
 | `physicar_camera` (vendored from camera_ros) | MIT |
 | `physicar_lidar` (vendored from rplidar_ros) | BSD-2-Clause |
+| `physicar_webserver/static/vendor` (vendored from qrcodejs) | MIT |
+| `physicar_bringup/config/ov5647_physicar.json` (made from libcamera's tuning file) | BSD-2-Clause |
 
 See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full terms and third-party attributions.
