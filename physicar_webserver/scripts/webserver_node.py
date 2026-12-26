@@ -114,6 +114,9 @@ class WebServerNode(Node):
         )
         self._server_thread.start()
 
+        # spin() sleeps until something happens and can miss a stop signal while nothing does: it stayed for ever, with the port
+        self.create_timer(1.0, lambda: None)
+
         # DEV mode: watch source files for auto-restart
         self._dev_mode = is_dev_mode()
         if self._dev_mode:

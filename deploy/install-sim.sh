@@ -46,7 +46,7 @@ wait_for_apt
 apt-get install -y \
   curl gnupg2 lsb-release software-properties-common apt-transport-https ca-certificates locales \
   xvfb x11vnc novnc websockify xterm supervisor net-tools \
-  jq python3-pip ffmpeg gh mpv \
+  jq python3-pip python3-venv ffmpeg gh mpv \
   python3-fastapi python3-uvicorn \
   nginx openbox tint2 feh x11-utils alsa-utils python3-dev \
   fonts-noto fonts-noto-cjk fonts-noto-cjk-extra fonts-noto-color-emoji

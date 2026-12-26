@@ -231,7 +231,7 @@ def lidar(
     (130 is rear-left). Straight ahead = the "0" key.
     The scan counts from the puck on the roof. A sentence after it counts from
     the car's body: how far the way straight ahead and straight behind is free,
-    as wide as the car, and the nearest thing on the left and on the right.
+    as wide as the car, and the nearest thing ahead, left and right.
     Seen 18 cm above the floor: lower things are not in it, only the camera
     sees them.
     """
@@ -284,16 +284,19 @@ def _free(rays):
 
 
 def _around(rays):
-    """The scan in words: the free way ahead and behind, the nearest thing on each side, and the nearest of all when it is none of these."""
+    """The scan in words: the free way ahead and behind, the nearest thing ahead and on each side, and the nearest of all when it is none of these."""
     near = []
     for a, r in rays.items():
         x, y = r * math.cos(math.radians(a)), r * math.sin(math.radians(a))
         near.append((math.hypot(max(x - _FRONT, -_REAR - x, 0), max(abs(y) - _SIDE, 0)), a))
     near.sort()
     text, told = "free: {}; nearest thing (a wall, a box, never the edge of a road)".format(_free(rays)), [_way(rays, False), _way(rays, True)]
-    for name, lo, hi in (("left", 45, 135), ("right", -135, -45)):
-        d, a = next((n for n in near if lo <= n[1] <= hi), (None, 0))
-        text += " on the {} no reading,".format(name) if d is None else " on the {} {:.2f} m (at {:.0f} deg),".format(name, d, a)
+    far = {a: d for d, a in near}
+    for name, lo, hi in (("ahead", -30, 30), ("on the left", 45, 135), ("on the right", -135, -45)):
+        seen = [n for n in near if lo <= n[1] <= hi]
+        # ahead: a reading with a nearer one 5 degrees beside it is the flank of a fence that runs beside the car, not a thing ahead
+        d, a = next((n for n in seen if name != "ahead" or all(far.get(n[1] + s, 9.9) > n[0] - 0.03 for s in (-5, 5))), seen[0] if seen else (None, 0))
+        text += " {} no reading,".format(name) if d is None else " {} {:.2f} m (at {:.0f} deg),".format(name, d, a)
         told.append(d)
     d, a = near[0]
     if all(m is None or d < m - 0.05 for m in told):
@@ -577,14 +580,14 @@ wait 2: stands for 2 s.""")],
     speed: Annotated[float, Field(description="m/s, 0.3 to 3. Default 0.3: slow, the lowest speed that every car really drives.")] = None,
     **panel
 ):
-    """Drive the car: ONE call for the whole way the user asked for, as a list of
+    """Drive the car: ONE call for the whole way the user asked for, with all its
     steps. The car drives them one after the other, measures on the way (odometry,
     gyro, LiDAR), puts right in the next step what one step missed, and stops by
     itself before anything the LiDAR sees; that looks 18 cm above the floor: what is
     lower, and an edge (a table, stairs), it does not see. Not one call for each move.
     "turn round": "uturn"
-    "up to 30 cm before the box": look where it is (robot_camera); straight ahead
-    "until 0.3", else "toward 24, until 0.3"
+    "up to 30 cm before the box": its direction from robot_lidar(step=1), then
+    "toward 24, until 0.3" (24 = that direction)
     "behind the box": "past"
     "it bumped, back off and go on": "back 0.4, past, go"
     "go on", after it has stopped before a thing: "back 0.4, past, go"

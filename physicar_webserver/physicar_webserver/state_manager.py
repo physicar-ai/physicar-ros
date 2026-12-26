@@ -219,7 +219,10 @@ def process_joints(msg: JointState) -> dict:
             "velocity": round(msg.velocity[i], 4) if i < len(msg.velocity) else None,
             "effort": round(msg.effort[i], 4) if i < len(msg.effort) else None,
         }
-    return {"joints": joints}
+    return {
+        "joints": joints,
+        "timestamp": msg.header.stamp.sec + msg.header.stamp.nanosec / 1e9,
+    }
 
 
 def process_laser_scan(msg: LaserScan, step_deg: float = 1.0) -> dict:

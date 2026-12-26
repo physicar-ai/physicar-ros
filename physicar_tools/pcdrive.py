@@ -191,6 +191,7 @@ class Robot:
         self.asked_t, self.other = 0.0, False                      # when it asked last, for the renewal of a speed too; somebody else has given a command
         self.here, self.same, self.old, self.wheels, self.read_t = None, 0, False, 0, 0.0      # the last place; for how many readings it is the same; for how many the wheels turn or point otherwise than told
         self.steers = collections.deque()                          # the last steering commands: (time, angle)
+        self.word = None, 0.0                                      # the driver's last word about the wheels: its own time stamp, and when it came
         self.counted = 0                                           # speed commands that the web server has counted
         self.patience = 0.0                                        # until then a command that nobody takes is sent again
         for path, take in (("/states?stream=true&include=cmd,odom,joints", self._state), ("/lidar?stream=true", self._scan)):
@@ -229,9 +230,11 @@ class Robot:
         here = x, y, yaw, v = o["position"]["x"], o["position"]["y"], math.radians(o["orientation"]["yaw"]), o["velocity"]["linear"]
         self.here, self.same = here, self.same + 1 if here == self.here else 0
         self.old = self.same > 8 and (self.old or bool(self.told) or abs(v) > 0.02)      # until it says something new
-        joints = (d.get("joints") or {}).get("joints") or {}
+        driver = d.get("joints") or {}
+        joints, stamp = driver.get("joints") or {}, driver.get("timestamp")
+        self.word = self.word if stamp == self.word[0] else (stamp, now)
         wheels, turned = joints.get("rear_left_wheel_joint", {}).get("velocity"), [q["position"] for name, q in joints.items() if "steering" in name]
-        if self.told is not None and wheels is not None and not self.same and now - self.told_t > 0.4:      # what the driver tells the motor and the steering: a gamepad or a ROS program shows here
+        if self.told is not None and wheels is not None and now - self.word[1] < 0.2 and not self.same and now - self.told_t > 0.4:      # what the driver tells the motor and the steering: a gamepad or a ROS program shows here; a silent driver's last word only repeats itself
             strange = abs(wheels * 0.0375 - self.told) > 0.03 or bool(self.told and turned) and min(abs(sum(turned) / len(turned) - a) for _, a in self.steers) > 0.03
             self.wheels = max(0, self.wheels + (2 if strange else -1))
         while len(self.steers) > 1 and self.read_t - self.steers[1][0] > 1.0:      # what was sent in the second before the last reading may still be shown
@@ -326,6 +329,13 @@ class Robot:
         time.sleep(0.5)
         cmd = self._cmd()
         return not cmd["speed"] and cmd.get("speed_seq", 0) > self.seq + self.sent
+
+    def straighten(self):
+        """The front wheels straight, unless somebody else steers: over the web server, or past it (a gamepad, a ROS program: the driver shows it)."""
+        d, ours = self.state, self.steers[-1][1] if self.steers else 0.0
+        turned = [q["position"] for name, q in ((d.get("joints") or {}).get("joints") or {}).items() if "steering" in name]
+        if abs(d["cmd"]["steering"] - ours) < 0.004 and (not turned or abs(sum(turned) / len(turned) - ours) < 0.03):
+            self.steer(0.0)
 
     def close(self):
         self.over = True
@@ -1019,8 +1029,9 @@ class Way:
                 self.robot.head(self.last["head"][0] or self.head[0], self.head[1])
 
         def message():
-            if self.ticket and self.why == "taken" and not self.quiet:
-                self.quiet = self.robot.stopped() or self.quiet
+            if self.why == "taken" and not self.quiet and self.robot.stopped():
+                self.quiet = True
+                self.robot.straighten()                             # after a Stop as at every other end: the next program may set a speed alone
 
         self.robot.patience = time.monotonic() + 30
         for last in (self.stand, wheels, head, message):            # each for itself: a sensor may be silent, the web server may have started anew
@@ -1161,6 +1172,8 @@ def start(steps, speed, tools, hold=HOLD, since=None, robot=Robot):
     left = way.seconds()
     if left is not None and left <= hold - 1:
         way.answer.wait(hold - 0.5)
+    if way.why:                                                     # it has ended already: its result comes in a moment
+        way.over.wait(2.0)
     with _lock:
         if way.over.is_set():
             return way.result() + slow
@@ -1171,7 +1184,7 @@ def start(steps, speed, tools, hold=HOLD, since=None, robot=Robot):
 def forget():
     """The odometry is set to 0: no way back from here on."""
     global _way
-    way = cut()
+    way = cut("cut")
     if way:
         way.over.wait(2.0)
     _way = None

@@ -171,7 +171,7 @@ cleanup_stray_nodes() {
 }
 
 LAUNCH_PID=""
-trap 'kill -TERM -$$ 2>/dev/null; exit 0' TERM INT
+trap 'trap "" TERM INT; kill -TERM -$$ 2>/dev/null; exit 0' TERM INT   # its own signal reaches this script too: without the first word it calls itself until bash crashes
 
 # ────────────────── Log housekeeping ──────────────────
 # Nothing in the image rotates these (no cron), and they grew without bound:
