@@ -30,7 +30,7 @@ from physicar_webserver.routers import health, kiosk, info, auth
 from physicar_webserver.routers import hw, calibration, network, bluetooth
 from physicar_webserver.routers import pages
 from physicar_webserver.routers import audio as audio_router
-from physicar_webserver.routers import joy
+from physicar_webserver.routers import evaluation, joy
 from physicar_webserver import calibration_fill
 from physicar_webserver.ros_bridge import get_ros_bridge
 from physicar_webserver.state_manager import state_manager
@@ -184,6 +184,7 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    await evaluation.end_run()
     for task in tasks:
         task.cancel()
     
@@ -400,8 +401,7 @@ if _is_sim_mode():
     # Loopback runner for evaluation runs: the simulator's evaluation session (in its
     # own container) starts the student's code here so it always executes in the workspace.
     # nginx exposes /evaluation/ only to the simulator container — never the browser.
-    from physicar_webserver.routers import evaluation as _evaluation
-    app.include_router(_evaluation.router)
+    app.include_router(evaluation.router)
 
 # Mount static files (for kiosk assets like JS/CSS libraries)
 app.mount("/static", StaticFiles(directory=str(_STATIC_DIR), follow_symlink=True), name="static")

@@ -46,9 +46,11 @@ async def change_password(req: ChangePasswordRequest):
 
     try:
         os.makedirs("/opt/physicar/userdata", exist_ok=True)
-        with open("/opt/physicar/userdata/password", "w") as f:
+        # A second file, whole before it takes the place of the old one: on a full card the old password stays.
+        tmp = "/opt/physicar/userdata/password.tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
             f.write(new_pw + "\n")
-        os.chmod("/opt/physicar/userdata/password", 0o600)
+        os.replace(tmp, "/opt/physicar/userdata/password")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to save password: {e}")
 

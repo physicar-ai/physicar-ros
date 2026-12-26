@@ -205,6 +205,9 @@ while true; do
     # Re-source per launch: a rebuild may have added packages whose prefixes
     # were not in the environment sourced at boot.
     ( source "$PHYSICAR_WS/install/setup.bash" 2>/dev/null
+      rm -f /dev/shm/launch_params_*   # of the last launch (sim.launch.py): a Restart ends it before it can tidy up
+      # Without room on the disk for its log folder the launch ends at once: then in memory
+      mkdir -p ~/.ros/log && _d=$(mktemp -d ~/.ros/log/XXXXXX) && rmdir "$_d" || export ROS_LOG_DIR=/dev/shm/ros_log
       exec ros2 launch physicar_bringup sim.launch.py ) &
     LAUNCH_PID=$!
     wait $LAUNCH_PID 2>/dev/null

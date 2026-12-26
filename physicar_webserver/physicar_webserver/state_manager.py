@@ -956,10 +956,10 @@ class StateManager:
             
             last_seq = new_seq
             
-            if width or height:
-                frame = await loop.run_in_executor(
-                    None, self._resize_jpeg, frame, width, height
-                )
+            # also without a size: the simulator's brightness
+            frame = await loop.run_in_executor(
+                None, self._resize_jpeg, frame, width, height
+            )
             
             if frame:
                 yield b"--frame\r\n"

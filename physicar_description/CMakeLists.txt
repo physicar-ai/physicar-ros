@@ -21,7 +21,7 @@ find_package(urdf REQUIRED)
 ################################################################################
 # Install
 ################################################################################
-install(DIRECTORY urdf
+install(DIRECTORY urdf meshes
   DESTINATION share/${PROJECT_NAME}
 )
 

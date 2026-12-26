@@ -617,10 +617,18 @@ struct CalibrationData {
       std::string cmd = "mkdir -p " + dir;
       (void)system(cmd.c_str());
     }
-    std::ofstream f(path);
-    if (!f) return false;
-    f << to_json();
-    is_saved = f.good();
+    // A second file, whole before it takes the place of the old one: a full card or a power cut leaves no empty
+    // calibration.json (that would count as this robot's own values, all of them zero).
+    const std::string json = to_json(), tmp = path + ".tmp";
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    is_saved = fd >= 0 && ::write(fd, json.data(), json.size()) == static_cast<ssize_t>(json.size()) &&
+      ::rename(tmp.c_str(), path.c_str()) == 0;
+    if (is_saved) {
+      std::thread([fd] { ::fsync(fd); ::close(fd); }).detach();   // onto the card now; the driver does not wait for it
+    } else {
+      if (fd >= 0) ::close(fd);
+      ::unlink(tmp.c_str());
+    }
     return is_saved;
   }
 

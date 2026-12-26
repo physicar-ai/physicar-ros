@@ -11,6 +11,7 @@ Launches all hardware drivers for the real robot
 
 import os
 import sys
+import tempfile
 
 from ament_index_python.packages import (
     PackageNotFoundError,
@@ -31,6 +32,12 @@ from launch.event_handlers import OnProcessExit, OnProcessIO
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+# The launch writes a parameter file for each node, and a node that is started again needs it again. In memory: without room on
+# the card none could be written and no program of the robot would start, and the system's daily cleaning of /tmp takes
+# old files away (after a jump of the clock all of them look old).
+if os.path.isdir('/run/physicar'):
+    tempfile.tempdir = '/run/physicar'
 
 
 def _have_executable(package, executable):

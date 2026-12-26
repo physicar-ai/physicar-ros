@@ -109,6 +109,7 @@ class WebServerNode(Node):
 
         # Start uvicorn in background thread (same process, no subprocess)
         self._server = None
+        self._stopping = False
         self._server_thread = threading.Thread(
             target=self._run_server,
             daemon=True
@@ -142,10 +143,17 @@ class WebServerNode(Node):
             timeout_graceful_shutdown=0,   # an open stream never ends by itself: a stop waited for it until systemd killed the program (3 s)
         )
         self._server = uvicorn.Server(config)
-        self._server.run()
+        try:
+            self._server.run()
+        finally:
+            # Nobody asked it to stop: its port is taken, or it broke. The program ends then, and launch starts it again
+            # (it went on for ever without the web page).
+            if not self._stopping:
+                rclpy.try_shutdown()
 
     def shutdown_server(self):
         """Signal uvicorn to stop and wait for socket release."""
+        self._stopping = True
         if self._server:
             logging.getLogger('uvicorn.error').setLevel(logging.CRITICAL)   # the streams it cuts off now are no errors
             self._server.should_exit = True

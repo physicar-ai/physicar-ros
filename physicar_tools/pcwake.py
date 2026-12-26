@@ -35,7 +35,6 @@ would redeem them, and a restart of the robot software drops them all.
 """
 import json
 import os
-import tempfile
 import threading
 import time
 
@@ -55,7 +54,7 @@ _redeemed = {}   # wake_id -> redeemed_at — lets status() distinguish 'fired' 
 _cancelled = {}   # wake_id -> time cancelled (status answers 'cancelled' for a while)
 _TICKET_TTL = 24 * 3600
 _MAX_TICKETS = 200
-_KEPT = os.path.join(tempfile.gettempdir(), "physicar-wakes.json")
+_KEPT = "/dev/shm/physicar-wakes.json"   # in memory: a full card must not stop this server
 
 
 def keep():

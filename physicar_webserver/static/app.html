@@ -320,11 +320,12 @@ body:not(.sim-mode) #divider2{display:none}
   background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1.5 3.5 5 7l3.5-3.5' fill='none' stroke='%23999' stroke-width='1.6'/%3E%3C/svg%3E");
   background-repeat:no-repeat;background-position:right 3px center;background-size:8px}
 .right .panel-row{font-size:11px;padding:4px 0;flex-wrap:wrap;gap:0 6px}   /* narrow column: the value goes below its name, whole */
-.right .panel-value{font-size:13px;white-space:nowrap}
+#sec-velocity,#sec-battery,.right .panel-restart{container-type:inline-size}   /* cqi = 1 % of their width: on a phone the words get smaller, not cut off */
+.right .panel-value{font-size:13px;font-size:min(13px,16.3cqi);white-space:nowrap}   /* twice: a browser older than cqi takes the first */
 .right .panel-value:last-child{margin-left:auto}
 .right .battery-bar{height:8px;border-radius:4px;margin-top:8px}
 .right .panel-restart{padding:6px !important}
-.right .btn-restart{font-size:12px;padding:4px 12px;border-radius:6px;white-space:nowrap;
+.right .btn-restart{font-size:12px;font-size:min(12px,20cqi);padding:4px 12px;padding:4px clamp(0px,50cqi - 29px,12px);border-radius:6px;white-space:nowrap;
   color:#f87171;border-color:rgba(248,113,113,.55)}
 .right .btn-restart:hover{color:#fff}
 </style>
@@ -1395,13 +1396,13 @@ body:not(.sim-mode) #divider2{display:none}
       setSt('Installing "' + nm + '"...', 'busy');
       try {
         const d = await post('/worlds/install', { world_id: id });
-        if (!d.ok) throw new Error(d.error || 'Install failed');
+        if (!d.ok) { setSt('Install failed: ' + d.error, 'error'); return; }
         setSt((d.cached ? 'Ready: ' : 'Installed: ') + (d.name || nm), 'success');
         await refresh(true);
         setInstalling(false);   // unlock before the auto-switch (it is guarded)
         switchWorld({ world: d.world }, d.name || nm);
       } catch(e) {
-        setSt('Install failed: ' + e.message, 'error');
+        setSt('Install failed', 'error');   // no answer, or somebody else's page
       } finally { setInstalling(false); }
     }
 

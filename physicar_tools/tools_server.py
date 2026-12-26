@@ -73,7 +73,9 @@ _state = {name: {"module": None, "error": None, "stamp": None} for name in SECTI
 _helpers = {}
 # Of those, the modules a failed load put back: older than their files, so the next load reads them again.
 _put_back = set()
-_state_lock = threading.Lock()
+# One lock for each script: a tools.py that takes long to import (it loads a model) holds up its own calls only,
+# never the stop of the car or a wake-up.
+_locks = {name: threading.Lock() for name in SECTIONS}
 _pool = concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS)
 _busy = set()               # api names currently executing (for /health)
 
@@ -178,11 +180,11 @@ def _load(section):
                     _helpers[folder] = ("", _stamp(folder))
 
 
-def _refresh():
+def _refresh(only=None):
     """mtime-driven reload sweep — cheap (one stat per script and helper per request)."""
-    with _state_lock:
-        for name, spec in SECTIONS.items():
-            if spec["enabled"]():
+    for name, spec in SECTIONS.items():
+        if spec["enabled"]() and only in (None, name):
+            with _locks[name]:
                 _load(name)
 
 
@@ -308,14 +310,13 @@ app.add_middleware(_SameOrigin)
 def list_tools():
     _refresh()
     tools, errors, sections = [], {}, []
-    with _state_lock:
-        for name, spec in SECTIONS.items():
-            if not spec["enabled"]():
-                continue
-            sections.append(name)
-            tools.extend(_tools_of(name, _state[name]["module"]))
-            if _state[name]["error"]:
-                errors[name] = _state[name]["error"]
+    for name, spec in SECTIONS.items():
+        if not spec["enabled"]():
+            continue
+        sections.append(name)
+        tools.extend(_tools_of(name, _state[name]["module"]))
+        if _state[name]["error"]:
+            errors[name] = _state[name]["error"]
     # "sections" is the authority the client renders from — section names,
     # order, and which ones exist on this machine all come from here.
     return {"tools": tools, "errors": errors, "sections": sections, "custom_path": CUSTOM_PATH}
@@ -329,10 +330,13 @@ async def call_tool(api_name: str, request: Request):
         body = {}
     args = body.get("args") or {}
     session = str(body.get("session") or "")
-    _refresh()
     section, _, func = api_name.partition("_")
-    with _state_lock:
-        mod = _state.get(section, {}).get("module")
+    loop = __import__("asyncio").get_running_loop()
+    if section == "custom":      # its import may take long, and this thread answers everybody
+        await loop.run_in_executor(None, _refresh, section)
+    else:
+        _refresh(section)
+    mod = _state.get(section, {}).get("module")
     fn = getattr(mod, func, None) if mod else None
     if not (SECTIONS.get(section) and fn and not func.startswith("_") and inspect.isfunction(fn)):
         return JSONResponse({"ok": False, "error": "unknown tool: " + api_name}, status_code=404)
@@ -354,7 +358,6 @@ async def call_tool(api_name: str, request: Request):
         finally:
             _busy.discard(api_name)
 
-    loop = __import__("asyncio").get_running_loop()
     try:
         return await __import__("asyncio").wait_for(loop.run_in_executor(_pool, run), timeout=CALL_TIMEOUT)
     except __import__("asyncio").TimeoutError:
@@ -454,16 +457,15 @@ def _rss_mb():
 @app.get("/health")
 def health():
     _refresh()
-    with _state_lock:
-        mods = {n: {"loaded": _state[n]["module"] is not None, "error": _state[n]["error"]}
-                for n, s in SECTIONS.items() if s["enabled"]()}
+    mods = {n: {"loaded": _state[n]["module"] is not None, "error": _state[n]["error"]}
+            for n, s in SECTIONS.items() if s["enabled"]()}
     return {"ok": True, "pid": os.getpid(), "rss_mb": _rss_mb(), "busy": sorted(_busy), "modules": mods}
 
 
 def main():
     import pcwake
     pcwake.restore()
-    _refresh()   # warm-up: failures land in _state, never abort startup
+    threading.Thread(target=_refresh, daemon=True).start()   # warm-up: failures land in _state, never abort startup
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
 
 

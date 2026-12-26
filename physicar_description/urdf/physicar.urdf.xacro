@@ -19,7 +19,7 @@
   <!-- Vehicle parameters -->
   <xacro:property name="wheelbase" value="0.18"/>
   <xacro:property name="track_width" value="0.16"/>            <!-- TF: actual wheel center distance (measured) -->
-  <xacro:property name="visual_track_width" value="0.20"/>    <!-- Visual: mesh original position -->
+  <xacro:property name="visual_track_width" value="0.195"/>   <!-- Visual: mesh original position -->
   <xacro:property name="wheel_radius" value="0.0375"/>
   <xacro:property name="wheel_width" value="0.035"/>
 
@@ -40,16 +40,16 @@
     </inertial>
 
     <visual name="base_visual">
-      <origin xyz="0.1371 0 -0.0115" rpy="-0.018 0 1.5707"/>
+      <origin xyz="0 0 0.004" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="file://$(find physicar_description)/meshes/BaseReduced.dae"/>
+        <mesh filename="file://$(find physicar_description)/meshes/Base.dae"/>
       </geometry>
     </visual>
 
     <visual name="top_visual">
-      <origin xyz="0.0 0.0 0.065" rpy="0.0 0.0 0.0"/>
+      <origin xyz="0 0 -0.018" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="file://$(find physicar_description)/meshes/TopReduced.dae"/>
+        <mesh filename="file://$(find physicar_description)/meshes/Body.dae"/>
       </geometry>
     </visual>
 
@@ -70,9 +70,9 @@
     </inertial>
 
     <visual name="lidar_visual">
-      <origin xyz="0.0 0.0 -0.03" rpy="0 0 0"/>
+      <origin xyz="0.027 0 -0.1625" rpy="0 0 0"/>
       <geometry>
-        <mesh filename="file://$(find physicar_description)/meshes/STL27L.dae"/>
+        <mesh filename="file://$(find physicar_description)/meshes/RPLidarC1.dae"/>
       </geometry>
     </visual>
 
@@ -100,7 +100,7 @@
     </inertial>
 
     <visual name="pan_visual">
-      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <origin xyz="-0.05 0 -0.1" rpy="0 0 0"/>
       <geometry>
         <mesh filename="file://$(find physicar_description)/meshes/ServoPan.dae"/>
       </geometry>
@@ -132,7 +132,7 @@
     </inertial>
 
     <visual name="tilt_visual">
-      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <origin xyz="-0.075 0 -0.113" rpy="0 0 0"/>
       <geometry>
         <mesh filename="file://$(find physicar_description)/meshes/ServoTilt.dae"/>
       </geometry>

@@ -289,6 +289,10 @@ private:
       if (!ofs.is_open()) return {false, "Cannot open tmp file"};
       ofs << payload.dump(2) << "\n";
       ofs.close();
+      if (!ofs) {   // the card is full: the old mapping stays
+        std::filesystem::remove(tmp);
+        return {false, "Save failed: could not write the file (is the SD card full?)"};
+      }
       std::filesystem::rename(tmp, MAPPING_FILE);
       mapping_source_ = "file";
       return {true, std::string("Saved to ") + MAPPING_FILE};

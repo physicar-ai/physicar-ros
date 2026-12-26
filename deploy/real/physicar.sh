@@ -864,10 +864,13 @@ publish_nginx_map() {
   return 0
 }
 
-publish_nginx_map /etc/nginx/conf.d/physicar_password.map "$(nginx_exact_key "$PASSWORD" encoded) 1;" || true
-publish_nginx_map /etc/nginx/conf.d/physicar_session.map \
-  "$(nginx_exact_key "$(uri_component "$PASSWORD").${BOOT_TOKEN}") 1;" || true
-publish_nginx_map /etc/nginx/conf.d/physicar_boot.map     "\"${BOOT_TOKEN}\" 1;" || true
+publish_auth_maps() {
+  publish_nginx_map /etc/nginx/conf.d/physicar_password.map "$(nginx_exact_key "$PASSWORD" encoded) 1;" || true
+  publish_nginx_map /etc/nginx/conf.d/physicar_session.map \
+    "$(nginx_exact_key "$(uri_component "$PASSWORD").${BOOT_TOKEN}") 1;" || true
+  publish_nginx_map /etc/nginx/conf.d/physicar_boot.map     "\"${BOOT_TOKEN}\" 1;" || true
+}
+publish_auth_maps
 sudo nginx -s reload 2>/dev/null || true
 
 # ────────────────── LE Cert Fetcher ──────────────────
@@ -1736,25 +1739,29 @@ if [ "$DEV" != "true" ] && [ -f "$PHYSICAR_ROS_DIR/updater.sh" ]; then
     _post_head=$(git -C "$PHYSICAR_ROS_DIR" rev-parse HEAD 2>/dev/null || true)
     # nginx (systemd, started before us) read its symlinked site config before
     # this update landed. Reload so a shipped config change counts from this
-    # boot, not the next one.
+    # boot, not the next one. Every time, and started if it is not there: power
+    # lost during the last update can have left that file empty or full of zeros,
+    # and the updater has written it again without a new version.
+    if sudo -n nginx -t >/dev/null 2>&1; then
+        # With that file broken the maps above were not taken: with last start's token in them nobody can sign in
+        sudo -n grep -q "$BOOT_TOKEN" /etc/nginx/conf.d/physicar_boot.map || publish_auth_maps
+        sudo -n systemctl reload-or-restart nginx >/dev/null 2>&1 || true
+    fi
     if [ -n "$_post_head" ] && [ "$_pre_head" != "$_post_head" ]; then
-        echo "[physicar] code updated during boot (${_pre_head:0:7} -> ${_post_head:0:7}) — reloading nginx"
-        if sudo -n nginx -t >/dev/null 2>&1; then
-            sudo -n systemctl reload nginx >/dev/null 2>&1 || true
-        fi
+        echo "[physicar] code updated during boot (${_pre_head:0:7} -> ${_post_head:0:7})"
         # branding · settings from the NEW checkout — the blocks above ran before this update.
         # Idempotent. (A raised code-server pin counts from the next start, see its block.)
         brand_codeserver || true
         converge_codeserver_settings "$CODE_USER_DIR/settings.json" || true
-        # physicar-code.service is a symlink into the checkout as well: systemd still
-        # holds the unit as it was before this update
-        if [ "$(systemctl show physicar-code.service -p NeedDaemonReload --value 2>/dev/null)" = "yes" ]; then
-            echo "[physicar] physicar-code.service changed — reloading it"
-            sudo -n systemctl daemon-reload >/dev/null 2>&1 \
-                && sudo -n systemctl restart physicar-code.service >/dev/null 2>&1 || true
-        fi
         # the VNC wallpaper was painted above from the old checkout — repaint from the new one
         DISPLAY=:1 bash "$PHYSICAR_ROS_DIR/deploy/vnc/set-wallpaper.sh" &>/dev/null &
+    fi
+    # physicar-code.service is a symlink into the checkout as well: systemd still
+    # holds the unit as it was before this update
+    if [ "$(systemctl show physicar-code.service -p NeedDaemonReload --value 2>/dev/null)" = "yes" ]; then
+        echo "[physicar] physicar-code.service changed — reloading it"
+        sudo -n systemctl daemon-reload >/dev/null 2>&1 \
+            && sudo -n systemctl restart physicar-code.service >/dev/null 2>&1 || true
     fi
 fi
 
@@ -1856,11 +1863,6 @@ log_housekeeping() {
 }
 log_housekeeping
 
-# The system empties /tmp once a day of everything older than 10 days. When the clock is set ahead while the robot
-# runs (switched on without internet, a Wi-Fi joined later), all files from before look months old, among them the
-# parameter files of the launch, and without its file no node can be started again. So they stay.
-sudo mkdir -p /run/tmpfiles.d && echo 'x /tmp/launch_params_*' | sudo tee /run/tmpfiles.d/physicar.conf >/dev/null || true
-
 FAIL_STREAK=0
 while true; do
     if ! verify_install; then
@@ -1873,6 +1875,9 @@ while true; do
     # Re-source per launch: a rebuild may have added packages whose prefixes
     # were not in the environment sourced at boot.
     ( source "$PHYSICAR_WS/install/setup.bash" 2>/dev/null
+      rm -f /run/physicar/launch_params_*   # of the last launch (real.launch.py): a Restart ends it before it can tidy up
+      # Without room on the card for its log folder the launch ends at once: then in memory
+      mkdir -p ~/.ros/log && _d=$(mktemp -d ~/.ros/log/XXXXXX) && rmdir "$_d" || export ROS_LOG_DIR=/run/physicar/log
       exec ros2 launch physicar_bringup real.launch.py ) &
     LAUNCH_PID=$!
     wait $LAUNCH_PID 2>/dev/null

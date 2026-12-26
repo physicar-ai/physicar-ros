@@ -43,6 +43,7 @@ Topic parity — ALL topics available in both real and SIM modes:
 
 import os
 import sys
+import tempfile
 
 from ament_index_python.packages import (
     PackageNotFoundError,
@@ -54,6 +55,10 @@ from launch.actions import ExecuteProcess, TimerAction
 from launch.substitutions import Command
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+
+# The launch writes a parameter file for each node, and a node that is started again needs it again. In memory: without room on
+# the disk none could be written and no program of the robot would start.
+tempfile.tempdir = '/dev/shm'
 
 
 def _have_executable(package, executable):
@@ -90,6 +95,8 @@ def generate_launch_description():
             {'robot_description': robot_description},
             {'use_sim_time': True}
         ],
+        respawn=True,
+        respawn_delay=2.0,
     )
 
     # ── Upper-layer nodes (identical to real.launch.py) ──

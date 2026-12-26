@@ -95,12 +95,12 @@ def _alive() -> bool:
     return _run is not None and _run.alive()
 
 
-async def _kill(run: _Run) -> None:
+async def _kill(run: _Run, grace: float = 3.0) -> None:
     """SIGTERM the whole process group → 3 s grace → SIGKILL → 1 s, until the
     leader is reaped and nothing of the group is left. Then the stream may end
     even if a process that left the group (setsid) still holds the output."""
     loop = asyncio.get_running_loop()
-    for sig, grace in ((signal.SIGTERM, 3.0), (signal.SIGKILL, 1.0)):
+    for sig, grace in ((signal.SIGTERM, grace), (signal.SIGKILL, 1.0)):
         if run.gone():
             break
         try:
@@ -111,6 +111,13 @@ async def _kill(run: _Run) -> None:
         while not run.gone() and loop.time() < end:
             await asyncio.sleep(0.05)
     run.abandon.set()
+
+
+async def end_run() -> None:
+    """This server ends (Restart): the run with it. Nobody could stop the program any more, it would drive the
+    car on after the evaluation, and beside the program of the next one."""
+    if _run is not None and not _run.gone():
+        await _kill(_run, 1.0)
 
 
 @router.post("/run")

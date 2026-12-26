@@ -55,7 +55,7 @@ def states(
     text = r.text or "ok"
     note = "The user's programs that run now: {}.".format(_programs() or "none")
     if include:
-        # the API's ?include only applies to streaming, so filter here
+        # asked for whole, so that a key it does not have can be named
         keys = [k.strip() for k in include.split(",") if k.strip()]
         have = r.json()
         text = json.dumps({k: v for k, v in have.items() if k in keys}, ensure_ascii=False)
@@ -244,6 +244,9 @@ def lidar(
     if blind:
         tool_call_output_contents.append({"type": "text", "text": "Now {}: look with robot_camera.".format(blind)})
     elif rays:
+        things = _things()
+        if things:
+            tool_call_output_contents.append({"type": "text", "text": "What stands free around the car (a box, a post, a person, never a wall), in degrees from straight ahead, from left to right: " + _named(things)})
         tool_call_output_contents.append({"type": "text", "text": "From the car's body: " + _around(rays)})
     return tool_call_output_contents
 
@@ -263,6 +266,49 @@ def _rays():
 
 # The body around the puck, in metres: front bumper, rear bumper, each side.
 _FRONT, _REAR, _SIDE = 0.17, 0.11, 0.10
+_HALF = 46   # degrees from the middle of the camera's picture to its edge, on the real robot and in the simulator
+
+
+def _side(a):
+    """A direction as robot_drive's toward takes it. In words: a sign is read the wrong way round (gpt-luna sent "toward -18" to the red can at the left, 8 of 8 went to another thing)."""
+    return "straight ahead" if abs(a) < 0.5 else "{} {:.0f}".format("left" if a > 0 else "right", abs(a))
+
+
+def _things(lo=-180.0, hi=180.0):
+    """What stands free between two directions (on both sides of it the scan goes on farther away), from left to right: [(metres from the body, direction, width)]."""
+    try:
+        got = requests.get("http://localhost/lidar", params={"step": 0.5}, timeout=5).json()["ranges"]
+    except Exception:
+        return []
+    rays = sorted(((float(a), v) for a, v in got.items() if v is not None), reverse=True)   # from left to right
+    if len(rays) < 20:
+        return []
+
+    def apart(p, q):   # q comes after p: another surface, or too many directions without a reading between them
+        return (p[0] - q[0]) % 360 > 2.6 or abs(p[1] - q[1]) > 0.08 + 0.05 * min(p[1], q[1])
+    first = next((i for i in range(len(rays)) if apart(rays[i - 1], rays[i])), 0)   # not in the middle of a thing
+    parts = []
+    for p in rays[first:] + rays[:first]:
+        if parts and not apart(parts[-1][-1], p):
+            parts[-1].append(p)
+        else:
+            parts.append([p])
+    found = []
+    for i, part in enumerate(parts):
+        (a, r), (b, q) = part[0], part[-1]
+        before, after = parts[i - 1][-1], parts[(i + 1) % len(parts)][0]
+        wide = (a - b) % 360 + 0.5
+        width = math.sqrt(max(0.0, r * r + q * q - 2 * r * q * math.cos(math.radians(wide))))
+        farther = all((near[0] - far[0]) * way % 360 > 2.6 or far[1] > near[1] for near, far, way in ((part[0], before, -1), (part[-1], after, 1)))
+        middle = 180 - (180 - (a - wide / 2 + 0.25)) % 360   # -180 < middle <= 180
+        if len(part) > 1 and width < 1.0 and wide < 120 and farther and lo <= middle <= hi:
+            near = min(math.hypot(max(x - _FRONT, -_REAR - x, 0), max(abs(y) - _SIDE, 0)) for x, y in ((d * math.cos(math.radians(c)), d * math.sin(math.radians(c))) for c, d in part))
+            found.append((near, middle, width))
+    return sorted(sorted(found)[:6], key=lambda t: -t[1])
+
+
+def _named(things):
+    return "; ".join("{}: {:.2f} m away, {}".format(_side(a), d, "{:.1f} m wide".format(w) if w >= 0.1 else "thin") for d, a, w in things)
 
 
 def _way(rays, back):
@@ -296,11 +342,11 @@ def _around(rays):
         seen = [n for n in near if lo <= n[1] <= hi]
         # ahead: a reading with a nearer one 5 degrees beside it is the flank of a fence that runs beside the car, not a thing ahead
         d, a = next((n for n in seen if name != "ahead" or all(far.get(n[1] + s, 9.9) > n[0] - 0.03 for s in (-5, 5))), seen[0] if seen else (None, 0))
-        text += " {} no reading,".format(name) if d is None else " {} {:.2f} m (at {:.0f} deg),".format(name, d, a)
+        text += " {} no reading,".format(name) if d is None else " {} {:.2f} m (at {}),".format(name, d, _side(a))
         told.append(d)
     d, a = near[0]
     if all(m is None or d < m - 0.05 for m in told):
-        text += " of all {:.2f} m ({} on the {}, at {:.0f} deg),".format(d, "ahead" if abs(a) < 45 else "behind", "left" if a > 0 else "right", a)
+        text += " of all {:.2f} m ({} on the {}, at {}),".format(d, "ahead" if abs(a) < 45 else "behind", "left" if a > 0 else "right", _side(a))
     return text[:-1]
 
 
@@ -326,9 +372,15 @@ def camera(
         jpeg = picture()   # a program that follows the line by the camera must not lose it
         text = "The car is driving, so the head was not turned: this is only the look ahead. For a look round stop it first."
     else:
-        jpeg = _look_round(picture)
+        jpeg = _look_round(picture, _things(-30 - _HALF, 30 + _HALF))
         text = ("One picture, three looks side by side: the head turned 30 degrees LEFT, straight AHEAD and 30 degrees "
-                "RIGHT. Neighbours overlap: the same thing can be in two of them.")
+                "RIGHT. Neighbours overlap: the same thing can be in two of them, with the same direction above it.")
+    if not text:
+        text = _view(0)
+    elif around in (True, 1, "true", "True", "1") and "three looks" in text:
+        text += " " + _view(30)
+    if (width or 0) > 480 or (height or 0) > 360:
+        text = (text + " " if text else "") + "The camera itself sends 480 x 360: this picture is only stretched and shows no more."
     tool_call_output_contents = [
         {"type": "image", "mime": "image/jpeg", "base64": base64.b64encode(jpeg).decode()},
     ]
@@ -337,8 +389,20 @@ def camera(
     return tool_call_output_contents
 
 
-def _look_round(picture):
-    """Three looks in one JPEG (a tool result in a voice session can carry only one); the head ends where it was."""
+def _view(turned):
+    """How far to each side a picture shows and what stands free in it, so that a thing seen in it has a direction. turned: how far the head turned to each side for it."""
+    try:
+        pan = 0 if turned else round(math.degrees(requests.get("http://localhost/camera/pan", timeout=5).json()))
+    except Exception:
+        return ""
+    left, right = pan + turned + _HALF, pan - turned - _HALF
+    text = "This picture reaches from {} (its left edge) to {} (its right edge), in degrees from straight ahead.".format(_side(left), _side(right))
+    things = _things(right, left)
+    return text + (" What stands free in it by the LiDAR, from left to right: {}. Things lower than 18 cm are not among them.".format(_named(things)) if things else "")
+
+
+def _look_round(picture, things):
+    """Three looks in one JPEG (a tool result in a voice session can carry only one), above each thing its direction; the head ends where it was."""
     import cv2
     import numpy as np
     pan = "http://localhost/camera/pan"
@@ -349,8 +413,15 @@ def _look_round(picture):
             requests.post(pan, json={"value": value}, timeout=10).raise_for_status()
             time.sleep(0.5)   # the head turns, then the picture has to come through
             look = cv2.imdecode(np.frombuffer(picture(), np.uint8), cv2.IMREAD_COLOR)
-            look = cv2.copyMakeBorder(look, 26, 0, 3, 3, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+            half, look = look.shape[1] / 2, cv2.copyMakeBorder(look, 50 if things else 26, 0, 3, 3, cv2.BORDER_CONSTANT, value=(255, 255, 255))
             cv2.putText(look, name, (8, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 2, cv2.LINE_AA)
+            for _, a, _ in things:
+                off = math.radians(a) - value
+                if abs(off) < math.radians(_HALF - 2):
+                    x, word = int(3 + half - half * math.tan(off) / math.tan(math.radians(_HALF))), _side(a)
+                    wide = cv2.getTextSize(word, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0][0]
+                    cv2.putText(look, word, (min(max(4, x - wide // 2), look.shape[1] - wide - 4), 38), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 200), 1, cv2.LINE_AA)
+                    cv2.line(look, (x, 42), (x, 50), (0, 0, 200), 2)
             looks.append(look)
     finally:
         requests.post(pan, json={"value": before}, timeout=10)
@@ -570,12 +641,12 @@ forward 1, back 0.5: metres.
 left 90, right 45: turns the car by so many degrees on a circle 1 m across, back and forth where there is little room.
 uturn: faces the other way, over the side with more room.
 until 0.3: straight on, stops 0.3 m before whatever stands ahead, a wall too.
-toward 24: turns to what stands at 24 degrees now (0 = ahead, + = left, as in robot_lidar), e.g. "toward 24, until 0.3".
+toward left 24, toward right 10: turns to what stands 24 degrees to the left (10 to the right) of straight ahead now, e.g. "toward left 24, until 0.3".
 past: goes round the thing ahead and stands behind it on its old line; past left, past right: on that side of it.
 go: keeps going until something is in the way, along the road or line on the floor if it stands on one, else straight on. It knows no stop line, sign or traffic light.
 line 1: one round on that road or line.
 wall 1: one round along the wall or fence, the nearer one; wall left 1, wall right 1: the one on that side.
-home: back to where this way began; as the first step: to where the last one began.
+home: back to where this way began; as the first step: to where the last one, or the program you ran last, began.
 wait 2: stands for 2 s.""")],
     speed: Annotated[float, Field(description="m/s, 0.3 to 3. Default 0.3: slow, the lowest speed that every car really drives.")] = None,
     **panel
@@ -586,8 +657,8 @@ wait 2: stands for 2 s.""")],
     itself before anything the LiDAR sees; that looks 18 cm above the floor: what is
     lower, and an edge (a table, stairs), it does not see. Not one call for each move.
     "turn round": "uturn"
-    "up to 30 cm before the box": its direction from robot_lidar(step=1), then
-    "toward 24, until 0.3" (24 = that direction)
+    "up to 30 cm before the box": its direction stands with the picture of
+    robot_camera, then "toward left 24, until 0.3"
     "behind the box": "past"
     "it bumped, back off and go on": "back 0.4, past, go"
     "go on", after it has stopped before a thing: "back 0.4, past, go"
@@ -609,11 +680,11 @@ wait 2: stands for 2 s.""")],
         except requests.RequestException:
             return [{"type": "text", "text": "Not driven: the robot's Web API does not answer (the robot software may be busy or restarting)."}]
     import pcdrive
-    # panel: what the PhysiCar panel adds and the model does not see: hold = seconds that a voice session may wait for the end
-    hold = float(panel.pop("hold", pcdrive.HOLD))
+    # panel: what the PhysiCar panel adds and the model does not see: hold = seconds that a voice session may wait for the end; led, ago = the way of a program, for "home"
+    hold, led, ago = float(panel.pop("hold", pcdrive.HOLD)), panel.pop("led", None), float(panel.pop("ago", 0.0))
     if panel:
         raise TypeError("unknown argument: {}. The whole way stands in steps".format(", ".join(panel)))
-    return [{"type": "text", "text": pcdrive.start(steps, speed, {"free": _free, "way": _way, "programs": _programs, "take_over": _take_over}, hold, since)}]
+    return [{"type": "text", "text": pcdrive.start(steps, speed, {"free": _free, "way": _way, "programs": _programs, "take_over": _take_over}, hold, since, led=led, ago=ago)}]
 
 
 def speed(

@@ -30,6 +30,7 @@ Backends:
 import asyncio
 import base64
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -43,7 +44,9 @@ from urllib.parse import urlsplit
 
 from physicar_webserver.sim import is_sim_mode
 
-CACHE_DIR = Path("/tmp/physicar-audio")
+# In memory: a full card must not stop the web server. On the robot not in /dev/shm: 10 s after a user has left SSH
+# the system deletes all he owns there, and this server runs as the same user.
+CACHE_DIR = Path("/run/physicar/audio" if os.path.isdir("/run/physicar") else "/dev/shm/physicar-audio")
 
 _MPV_BASE = [
     "mpv", "--no-video", "--no-terminal", "--really-quiet",
@@ -205,6 +208,7 @@ class AudioManager:
         """Start one playback from exactly one source (url / path / data)."""
         if replace:
             self.stop_all()
+        self._expire_sim_items(60.0)   # their files lie in memory, and while no viewer is open nobody else takes them away
 
         if url:
             if urlsplit(url).scheme not in ("http", "https"):
@@ -319,8 +323,8 @@ class AudioManager:
             out.append(entry)
         return out
 
-    def _expire_sim_items(self):
-        """sim: no process to reap — expire finished (non-loop) local items."""
+    def _expire_sim_items(self, after: float = 2.0):
+        """sim: no process to reap — expire finished (non-loop) local items, `after` seconds after their end."""
         if not self._is_sim():
             return
         now = time.time()
@@ -329,7 +333,7 @@ class AudioManager:
             for item in list(self.items.values()):
                 if (item.kind != "stream" and not item.loop
                         and item.duration is not None
-                        and now - item.started > item.duration + 2.0):
+                        and now - item.started > item.duration + after):
                     expired.append(self.items.pop(item.id))
         for item in expired:
             self._cleanup_files(item)

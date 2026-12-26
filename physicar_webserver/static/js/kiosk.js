@@ -544,6 +544,8 @@
 
                 if (panel === 'display-myapp') startMyappWatch();
                 else stopMyappWatch();
+                if (panel === 'network') startNetworkWatch();
+                else stopNetworkWatch();
 
                 if (iframeSrcs[panel]) {
                     // Clicked an Apps button: ensure all OTHER app iframes
@@ -940,9 +942,10 @@
             btn.classList.remove('spinning');
         }
 
-        // Persistent SSE — same /network/stream as / so kiosk auto-syncs with
-        // changes made from any other tab/device (and host events at the next
-        // server poll, e.g. LAN cable plug/unplug).
+        // /network/stream: changes made from any other tab/device, and host events
+        // at the next server poll (e.g. LAN cable plug/unplug). Only while the
+        // Network panel is open: for each poll, every 5 s, the robot starts some
+        // 15 programs (nmcli, bluetoothctl).
         function applyNetworkSnapshot(snap) {
             if (!snap || typeof snap !== 'object') return;
             if (snap.info && !snap.info.error) applyNetworkInfo(snap.info);
@@ -957,9 +960,17 @@
             if ('bt_status' in snap) btApplyStatus(snap.bt_status);
             if ('bt_devices' in snap) btApplyPaired(snap.bt_devices || []);
         }
-        openStream('/network/stream', (e) => {
-            try { applyNetworkSnapshot(JSON.parse(e.data)); } catch {}
-        });
+        let _networkES = null;
+        function startNetworkWatch() {
+            if (_networkES) return;
+            _networkES = openStream('/network/stream', (e) => {
+                try { applyNetworkSnapshot(JSON.parse(e.data)); } catch {}
+            });
+        }
+        function stopNetworkWatch() {
+            if (_networkES) { _networkES.close(); _networkES = null; }
+        }
+        startNetworkWatch();   // the page opens on this panel
         
         async function loadPassword() {
             try {
@@ -985,8 +996,8 @@
             // Nobody has calibrated since the card was written: a word, not a row of factory values
             const cal = sn.calibration;
             document.getElementById('kiosk-sn-cal').innerHTML = !cal ? '<div class="sn-value">None</div>' : [
-                ['Direction', cal.reverse_direction ? 'Reversed' : 'Normal'], ['Speed Gain', cal.speed_gain.toFixed(2) + 'x'],
-                ['Steering', cal.steering_center + '°'], ['Pan', cal.pan_center + '°'], ['Tilt', cal.tilt_center + '°'],
+                ['Reverse Direction', cal.reverse_direction ? 'On' : 'Off'], ['Speed Gain', cal.speed_gain.toFixed(2) + 'x'],
+                ['Steering Center', cal.steering_center + '°'], ['Pan Center', cal.pan_center + '°'], ['Tilt Center', cal.tilt_center + '°'],
             ].map(([name, value]) => `<div class="sn-row"><span>${name}</span><span>${value}</span></div>`).join('');
             const box = document.getElementById('kiosk-sn-qr');
             box.textContent = '';

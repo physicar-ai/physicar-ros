@@ -36,7 +36,7 @@ wrap = lambda a: math.remainder(a, 2 * math.pi)
 
 
 # ── the list of steps ──
-STEPS = "forward 1, back 0.5, left 90, right 45, uturn, until 0.3, toward 24, past, past left, past right, go, line 1, wall 1, wall left 1, wall right 1, home, wait 2"
+STEPS = "forward 1, back 0.5, left 90, right 45, uturn, until 0.3, toward left 24, past, past left, past right, go, line 1, wall 1, wall left 1, wall right 1, home, wait 2"
 NAMES = (("until", r"until|up ?to|before|approach"), ("uturn", r"u.?turn|turn a?(round|back)|half turn"), ("toward", r"towards?|face|aim"),
          ("wall", r"walls?|fence"), ("line", r"line|road|track|lane"), ("past", r"past|pass|a?round|behind"), ("home", r"home|return|come back|to .*start\w*"),
          ("wait", r"wait|pause|stand|stop"), ("forward", r"forwards?|ahead|straight"), ("back", r"back\w*|reverse"),
@@ -75,7 +75,11 @@ def read_steps(steps):
         if name in ("back", "left", "right", "until"):
             n = abs({"back": 0.4, "until": 0.3}.get(name, 360.0 if "circle" in raw else 90.0) if n is None else n)
         elif name == "toward":
-            n = (n or 0.0) * (-1 if side == "right" and (n or 0) > 0 else 1)
+            if n is None and re.search(r"ahead|straight", raw):                     # "straight ahead", as robot_lidar names it
+                n = 0.0
+            elif n is None:
+                raise ValueError('step {}, "{}", takes degrees: "toward left 24"'.format(len(out) + 1, raw.strip()))
+            n = abs(n) * (1 if side == "left" else -1) if side else n
         elif name == "wait":
             n = min(60.0, abs(1.0 if n is None else n))
         elif name in ("uturn", "past", "go", "home"):
@@ -83,7 +87,8 @@ def read_steps(steps):
         if name in ("forward", "back", "until") and (n or 0) > (3 if name == "until" else 9.9):
             raise ValueError('step {}, "{}", would be {:g} m. The number is metres (30 cm = 0.3), {} in one step'.format(len(out) + 1, raw.strip(), n, "3 at most" if name == "until" else "less than 10"))
         side = side if name in ("past", "wall", "uturn") else None
-        out.append((name, side, n, " ".join(str(w) for w in (name, side, None if n is None else "{:g}".format(n)) if w is not None)))
+        said = (name, "left" if n > 0 else "right" if n else None, "{:g}".format(abs(n))) if name == "toward" else (name, side, None if n is None else "{:g}".format(n))
+        out.append((name, side, n, " ".join(w for w in said if w is not None)))
     if not out:
         raise ValueError("no step was given")
     return out
@@ -753,6 +758,11 @@ class Way:
             return False, "where the last way began is not known: there was none, or the car was moved by something else since"
         x, y, th, _ = goal = self.trail[0 if self.i == 0 else self.first]
         off = lambda: (math.dist(self.pose[:2], (x, y)), wrap(self.th - th))
+        for _ in range(4):
+            self.look()
+        if not self.why and off()[0] > 0.05 and clearance(np.array([self.pose]), self.around()).min() < 0.05:      # it stands against something, a program ran into it: no way begins there, so first some room
+            self.line = self.pose
+            self.straight(1 if free_way(self.scan, 1) > free_way(self.scan, -1) else -1, 0.3)
         came = self.trail[:]
         for tries in range(4):
             for _ in range(4):
@@ -1006,10 +1016,11 @@ class Way:
                     self.on_road = self.on_line()
                 if self.why:
                     break
+                begun = time.monotonic()
                 ok, text = getattr(self, "_" + name)(side, n)
                 if self.why in ("taken", "cut", "error"):
                     break
-                self.said.append("{}: {}".format(words, text))
+                self.said.append("{} ({:.1f} s): {}".format(words, time.monotonic() - begun, text))   # with its seconds: a lap time needs no program then
                 if not ok or self.why:
                     self.why = self.why or "failed"
                     break
@@ -1063,9 +1074,11 @@ class Way:
                                                  ", then " + rest if rest else "", ", about {:.0f} s to go{}".format(left, " in all" if rest else "") if left else "")
 
     def underway(self):
-        return ("On its way, not there yet: {}. The car drives on by itself; a message with the result wakes you when it has ended. Say in one sentence "
+        endless = any(s[0] == "go" for s in self.steps[self.i:])    # asked for a stop at a line on the floor, it drove round after round past it
+        return ("On its way, not there yet: {}. The car drives on by itself; a message with the result wakes you when it has ended. {}Say in one sentence "
                 "what it does now, not that it has arrived, and end your turn. robot_speed(value=0) stops it, robot_speed(value=...) changes its speed (now {:g} m/s).".format(
-                    self.going(), self.speed))
+                    self.going(), "\"go\" ends only before something that stands in its way: a line, a mark, a colour or a sign it passes. Is it to stop at one of these? "
+                    "Then stop it now and drive with a program that looks for it in the camera's picture. Else: " if endless else "", self.speed))
 
     def result(self):
         """What the car did, step by step: the same words in the answer and in the message that wakes the chat."""
@@ -1131,9 +1144,23 @@ def cut(how="taken"):
     return way
 
 
-def start(steps, speed, tools, hold=HOLD, since=None, robot=Robot):
+def led_by(poses):
+    """The way on which a program has led the car, as a trail. poses: [x, y, degrees] of /odom, from the panel, which looks 2.5 times a second while a command runs."""
+    q = np.array(poses, float)
+    q[:, 2] = np.unwrap(np.radians(q[:, 2]))
+    q[:, :2] -= MIDDLE * np.stack([np.cos(q[:, 2]), np.sin(q[:, 2])], 1)
+    trail = [(*q[0], 1)]
+    for a, b in zip(q, q[1:]):
+        th, n = (a[2] + b[2]) / 2, int(math.dist(a[:2], b[:2]) / 0.02) + 1
+        d = 1 if (b[0] - a[0]) * math.cos(th) + (b[1] - a[1]) * math.sin(th) >= 0 else -1
+        trail += [(*(a + (b - a) * i / n), d) for i in range(1, n + 1)]
+    return trail
+
+
+def start(steps, speed, tools, hold=HOLD, since=None, robot=Robot, led=None, ago=0.0):
     """robot_drive. tools: functions of robot.py, for the words of an answer (free, way, programs) and to say that a speed command of this tool is the newest (take_over).
-    hold: s, how long the call may wait for the end of a way. since: how many speed commands the web server had had when the call came, None = as many as it has had now."""
+    hold: s, how long the call may wait for the end of a way. since: how many speed commands the web server had had when the call came, None = as many as it has had now.
+    led: the way of a program that has driven the car since the last call (led_by), ago: s since its end."""
     global _way
     stops = _stops
     if not str(steps or "").strip(" []{}"):                         # nothing to drive: how is it going (a call that waits for the way ends with that too)
@@ -1160,12 +1187,13 @@ def start(steps, speed, tools, hold=HOLD, since=None, robot=Robot):
         seq = old.robot.seq + old.robot.sent                       # a Stop that came meanwhile ends the new way too
     # ways that follow each other within 10 s belong together: "home" as the first step leads to where the first of them began
     together = _way and _way.last and _way.why != "error" and (todo[0][0] == "home" or time.monotonic() - _way.end_t < 10)
+    trail = led_by(led) if led and (todo[0][0] == "home" or ago < 10) else _way.trail if together else []
     link = robot(seq)
     with _lock:
         if _stops != stops:                                         # while this call waited for the end of the last way
             link.close()
             return "Not driven: it was stopped meanwhile."
-        way = _way = Way(todo, speed, link, _way.trail if together else [], tools)
+        way = _way = Way(todo, speed, link, trail, tools)
     tools["take_over"]()                                            # a timed drive of robot_speed ends with it
     threading.Thread(target=way.run, daemon=True).start()
     way.answer.wait(1.0)

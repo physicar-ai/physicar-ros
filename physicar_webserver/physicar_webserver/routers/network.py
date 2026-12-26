@@ -1004,6 +1004,7 @@ class _NetworkBroadcaster:
                 except _asyncio.TimeoutError:
                     pass
                 self._wake.clear()
+            self._last_payload = None   # nobody looks any more: whoever comes next gets the state of then
         except _asyncio.CancelledError:
             pass
 
