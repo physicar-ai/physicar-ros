@@ -416,7 +416,7 @@ async def wake_status(request: Request):
 
 @app.get("/wakes/{session}")
 async def poll_wakes(session: str, wait: float = 0.0):
-    """Long-poll pending wake messages for one chat session (in-memory only).
+    """Long-poll pending wake messages for one chat session.
     Blocks up to `wait` seconds (max 30) for the first message, then drains."""
     import pcwake
     loop = __import__("asyncio").get_running_loop()
@@ -429,7 +429,14 @@ def reload_server():
     """Fresh interpreter: picks up new libraries and replaced model weights and
     frees everything the old modules held. The supervisor respawns us."""
     getattr(sys.modules.get("pcdrive"), "cut", lambda how: None)("cut")   # the car must not drive on without the program that looks where it goes
-    threading.Timer(0.3, lambda: os._exit(0)).start()
+    import pcwake
+
+    def end():
+        try:
+            pcwake.keep()
+        finally:
+            os._exit(0)
+    threading.Timer(0.3, end).start()
     return {"ok": True, "restarting": True}
 
 
@@ -454,6 +461,8 @@ def health():
 
 
 def main():
+    import pcwake
+    pcwake.restore()
     _refresh()   # warm-up: failures land in _state, never abort startup
     uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")
 

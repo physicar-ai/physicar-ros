@@ -63,6 +63,7 @@ class StateBuffer:
     seq: int = 0
     _data_seq: int = -1  # seq at which data was last computed
     last_ts: float = 0.0  # monotonic time of last update; 0 = never
+    since: float = 0.0  # monotonic time of the subscription
     processor: Optional[Callable[[Any], dict]] = None
     lock: threading.Lock = field(default_factory=threading.Lock)
     condition: threading.Condition = field(default=None)
@@ -404,6 +405,10 @@ SENSOR_TIMEOUT = 1.0
 # What a value needs, besides the camera's picture. The place in /odom comes
 # from the LiDAR: without scans it stands still while the robot drives.
 SENSOR_NEEDS = {"lidar": ("lidar",), "imu": ("imu",), "odom": ("odom", "lidar")}
+# A topic is subscribed to when it is first asked for, not at the start: every
+# message costs processor time, read or not. That first question waits this
+# long for the first message (the battery is sent once a second), later ones never.
+FIRST_MESSAGE = 1.5
 
 
 # =============================================================================
@@ -519,6 +524,7 @@ class StateManager:
         def callback(msg):
             buffer.update_raw(msg)
         
+        buffer.since = time.monotonic()
         self._subscriptions[key] = self._node.create_subscription(
             config.msg_type,
             config.topic,
@@ -552,6 +558,7 @@ class StateManager:
         def callback(msg: CompressedImage):
             self._camera_buffer.update({"format": msg.format}, bytes(msg.data))
         
+        self._camera_buffer.since = time.monotonic()
         self._camera_subscription = self._node.create_subscription(
             CompressedImage,
             '/camera/image_raw/compressed',
@@ -582,6 +589,14 @@ class StateManager:
     # One-Shot Reads
     # -------------------------------------------------------------------------
     
+    async def first_message(self, *keys: str):
+        """Before get_once(): give these topics, if nobody has asked for them
+        before, the time for their first message (see FIRST_MESSAGE)."""
+        needed = {need for key in keys for need in SENSOR_NEEDS.get(key, (key,))}
+        buffers = [self._buffers[key] for key in needed if self._ensure_subscription(key)]
+        while any(b.seq == 0 and time.monotonic() - b.since < FIRST_MESSAGE for b in buffers):
+            await asyncio.sleep(0.02)
+
     def get_once(self, key: str, **kwargs) -> Optional[dict]:
         """Get current state for a resource (non-blocking)."""
         if key == "camera":
@@ -749,6 +764,8 @@ class StateManager:
     def get_camera_image(self, width: Optional[int] = None, height: Optional[int] = None) -> Optional[bytes]:
         """Get camera image (optionally resized / brightness-adjusted)."""
         self._ensure_camera_subscription()
+        if self._camera_buffer.seq == 0:   # see FIRST_MESSAGE
+            self.wait_camera_frame(-1, self._camera_buffer.since + FIRST_MESSAGE - time.monotonic())
         
         with self._camera_buffer.lock:
             raw = self._camera_buffer.raw_msg

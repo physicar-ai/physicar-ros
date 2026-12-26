@@ -14,6 +14,7 @@ DEV Mode (DEV=true in /opt/physicar/userdata/.env):
     No subprocess, no zombie — clean self-replacement.
 """
 
+import logging
 import os
 import sys
 import threading
@@ -138,6 +139,7 @@ class WebServerNode(Node):
             # longer than nginx keeps its idle connections to us (60 s): with uvicorn's 5 s a command
             # sent just when the connection is being closed was answered with 503 and lost
             timeout_keep_alive=75,
+            timeout_graceful_shutdown=0,   # an open stream never ends by itself: a stop waited for it until systemd killed the program (3 s)
         )
         self._server = uvicorn.Server(config)
         self._server.run()
@@ -145,6 +147,7 @@ class WebServerNode(Node):
     def shutdown_server(self):
         """Signal uvicorn to stop and wait for socket release."""
         if self._server:
+            logging.getLogger('uvicorn.error').setLevel(logging.CRITICAL)   # the streams it cuts off now are no errors
             self._server.should_exit = True
             self._server_thread.join(timeout=3.0)
 

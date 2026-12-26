@@ -139,6 +139,15 @@ WebKit 27.2). Chrome has an experiment, off by default, that binds cookies to
 their scheme (`EnableSchemeBoundCookies`); with it only the workbench page's
 background offer, which runs over HTTPS, still works.
 
+### Calibration of a card written anew
+
+A robot without `/opt/physicar/userdata/calibration.json` (the card was written
+anew, nobody has calibrated since) asks `POST https://api.physicar.ai/robot-calibration`
+for the values AI Castle keeps under its S/N, once it has internet, and saves
+them when it has stood for 10 s (`physicar_webserver/calibration_fill.py`). Only
+the S/N is sent, only the numbers come back. An existing file is never changed,
+nothing is shown, and a robot AI Castle has no values for stays as it is.
+
 
 
 ## Update propagation (real robots)

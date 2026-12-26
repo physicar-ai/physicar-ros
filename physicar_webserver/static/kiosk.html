@@ -173,7 +173,7 @@
                         <div class="cc-head">Drive</div>
                         <div class="ctrl-area" id="ctrl-drive-area">
                             <div class="ctrl-vmax">
-                                <strong class="ctrl-vmax-val" id="ctrl-max-speed-val">1.0</strong>
+                                <strong class="ctrl-vmax-val" id="ctrl-max-speed-val">0.5</strong>
                                 <div class="ctrl-vmax-slot" id="vmax-slot">
                                     <div class="vmax-track"></div>
                                     <div class="vmax-fill" id="vmax-fill"></div>
@@ -260,7 +260,7 @@
                     <button class="set-tab active" data-settab="password" onclick="switchSetTab('password')">Password</button>
                     <button class="set-tab" data-settab="calibration" onclick="switchSetTab('calibration')">Calibration</button>
                     <button class="set-tab" data-settab="joystick" onclick="switchSetTab('joystick')">Joystick</button>
-                    <button class="set-tab" data-settab="sn" onclick="switchSetTab('sn')">S/N</button>
+                    <button class="set-tab" data-settab="sn" onclick="switchSetTab('sn')">Info</button>
                 </div>
 
                 <div class="set-tab-panel active" id="settab-password">
@@ -349,6 +349,8 @@
                             <div class="sn-value" id="kiosk-sn-wifi">—</div>
                             <div class="sn-label">LAN MAC</div>
                             <div class="sn-value" id="kiosk-sn-lan">—</div>
+                            <div class="sn-label">Calibration</div>
+                            <div id="kiosk-sn-cal"><div class="sn-value">—</div></div>
                         </div>
                         <div class="sn-qr" id="kiosk-sn-qr"></div>
                     </div>
@@ -565,7 +567,7 @@
             const thumb = document.getElementById('vmax-thumb');
             const label = document.getElementById('ctrl-max-speed-val');
             const MIN = 0.5, MAX = 3.0;
-            let val = 1.0;
+            let val = CTRL.maxSpeed;
             function render() {
                 const f = (val - MIN) / (MAX - MIN);
                 fill.style.height = (f * 100) + '%';

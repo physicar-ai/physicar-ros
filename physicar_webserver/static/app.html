@@ -205,7 +205,7 @@ body:not(.sim-mode) #divider2{display:none}
 .wm-sub{display:flex;align-items:center;gap:3px 5px;font-size:10px;color:var(--fg3);
   min-height:16px;flex-wrap:wrap}
 .wm-size{flex-basis:100%}
-.wm-id{font-family:monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.wm-id{font-family:monospace;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .wm-copy{border:1px solid var(--border);background:var(--bg3);color:var(--fg2);border-radius:4px;
   font-size:10px;padding:1px 4px;cursor:pointer;display:inline-flex;align-items:center;flex-shrink:0}
 .wm-copy:hover{border-color:var(--accent);color:var(--accent)}
@@ -314,7 +314,11 @@ body:not(.sim-mode) #divider2{display:none}
    near the stack styles; don't restyle titles here. ── */
 .right{display:flex;flex-direction:column;min-width:0;flex-shrink:0;background:var(--bg2)}
 .right .panel{width:100%;min-width:0;flex:1;border-left:none}
-.right .panel-title select{font-size:11px;border-radius:5px;padding:1px 4px}
+.right .panel-title > span:nth-child(2){min-width:0;overflow:hidden;text-overflow:ellipsis}   /* narrow column: the name gives way, the list stays whole */
+/* the list is drawn here: Safari's own is white and twice as wide */
+.right .panel-title select{flex:none;font-size:11px;border-radius:5px;padding:1px 13px 1px 4px;-webkit-appearance:none;appearance:none;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M1.5 3.5 5 7l3.5-3.5' fill='none' stroke='%23999' stroke-width='1.6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 3px center;background-size:8px}
 .right .panel-row{font-size:11px;padding:4px 0;flex-wrap:wrap;gap:0 6px}   /* narrow column: the value goes below its name, whole */
 .right .panel-value{font-size:13px;white-space:nowrap}
 .right .panel-value:last-child{margin-left:auto}
@@ -331,7 +335,7 @@ body:not(.sim-mode) #divider2{display:none}
 <div class="right" id="right">
   <div class="panel" id="sensor-panel">
     <div class="panel-section panel-section-flush" id="sec-camera">
-      <div class="panel-title"><span class="sp-caret">&#9662;</span>Camera
+      <div class="panel-title"><span class="sp-caret">&#9662;</span><span>Camera</span>
         <select id="cam-res" onchange="changeCameraRes()">
           <option value="480">360p</option>
           <option value="320" selected>240p</option>
@@ -341,7 +345,7 @@ body:not(.sim-mode) #divider2{display:none}
       <img class="panel-camera panel-zoomable" id="p-camera" alt="Camera" onclick="openSensorModal('camera')" title="Click to enlarge">
     </div>
     <div class="panel-section panel-section-flush" id="sec-lidar">
-      <div class="panel-title"><span class="sp-caret">&#9662;</span>LiDAR
+      <div class="panel-title"><span class="sp-caret">&#9662;</span><span>LiDAR</span>
         <select id="lidar-range" onchange="changeLidarRange()">
           <option value="2">2m</option>
           <option value="4" selected>4m</option>

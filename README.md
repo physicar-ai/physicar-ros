@@ -123,7 +123,7 @@ Command-based playback on the robot speaker (played in the browser viewer in SIM
 - Path rules
     - nginx strips `/myapp` from `/myapp/` requests and forwards them to the app (5000). So the app only needs to be written relative to its own root (`/`).
     - Write HTML links, static resources, redirects, and `fetch` as **relative paths**. Absolute paths (`/...`) point outside `/myapp/` and will break.
-- Auto-start: the **startup script** `/opt/physicar/userdata/startup.sh` runs **once per boot, when the robot's web API is up** (a real robot also waits for the first camera picture and LiDAR scan, 10 tries at most), **from `~/physicar_ws`** (sim: supervisord program `startup`; real robot: `physicar-startup.service`). It is created empty — put the command in it exactly as you type it in the terminal:
+- Auto-start: the **startup script** `/opt/physicar/userdata/startup.sh` runs **once per boot, when the robot's web API is up** and the first camera picture and LiDAR scan are there (10 tries at most), **from `~/physicar_ws`** (sim: supervisord program `startup`; real robot: `physicar-startup.service`). It is created empty — put the command in it exactly as you type it in the terminal:
     ```
     python3 ~/physicar_ws/myapp/app.py
     ```
@@ -152,7 +152,7 @@ FastAPI service (`physicar_tools/tools_server.py`, loopback `127.0.0.1:9004`) se
 | `GET` | `/physicar-ext/health` | Loaded modules, import errors, process RSS |
 | `POST` | `/physicar-ext/reload` | Restart the interpreter — picks up newly installed libraries and replaced model weights |
 
-Wake tickets are reserved from the chat (`utils_wake_reserve`) or in tool code (`from pcwake import reserve, redeem, cancel`); they are one-shot and in-memory, and can be withdrawn (`utils_wake_cancel`). See `physicar_tools/pcwake.py` for the contract.
+Wake tickets are reserved from the chat (`utils_wake_reserve`) or in tool code (`from pcwake import reserve, redeem, cancel`); they are one-shot, live in the server's memory (`/reload` hands on those of `utils_wake_reserve`), and can be withdrawn (`utils_wake_cancel`). See `physicar_tools/pcwake.py` for the contract.
 
 Built-in tools (`robot.py` → `robot_*`, `utils.py` → `utils_*`; the docstring is the description the AI reads, parameters are `Annotated[type, Field(description=...)]`):
 

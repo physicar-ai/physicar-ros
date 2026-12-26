@@ -31,6 +31,7 @@ from physicar_webserver.routers import hw, calibration, network, bluetooth
 from physicar_webserver.routers import pages
 from physicar_webserver.routers import audio as audio_router
 from physicar_webserver.routers import joy
+from physicar_webserver import calibration_fill
 from physicar_webserver.ros_bridge import get_ros_bridge
 from physicar_webserver.state_manager import state_manager
 
@@ -178,6 +179,8 @@ async def lifespan(app: FastAPI):
     tasks = [asyncio.create_task(_watch_myapp_port())]
     if _is_sim_mode() and bridge.is_ready:
         tasks.append(asyncio.create_task(_center_simulated_car()))
+    elif bridge.is_ready:
+        calibration_fill.start()
 
     yield
 

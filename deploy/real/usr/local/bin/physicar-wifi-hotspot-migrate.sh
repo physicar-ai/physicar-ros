@@ -193,8 +193,8 @@ if [ "$_new_iface" != "ap0" ]; then
       *) continue;;
     esac
     if [ "$_freq" -ge 5000 ]; then
-      case "$_country" in
-        JP|00) [ "$_ch" -le 48 ] && _cand_5g="$_cand_5g $_ch" ;;
+      case "$_country $_scan" in   # as in physicar.sh
+        JP*|00*|*"Country: JP"*) [ "$_ch" -le 48 ] && _cand_5g="$_cand_5g $_ch" ;;
         *) _cand_5g="$_cand_5g $_ch" ;;
       esac
     else

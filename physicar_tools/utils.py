@@ -82,7 +82,7 @@ def wake_reserve(
     wake_id to a long-running job → the job POSTs it on completion.
     """
     from pcwake import reserve
-    wid = reserve(message)
+    wid = reserve(message, outlives=True)
     if not wid:
         raise RuntimeError("no chat session is attached to this call — wake_reserve only works from the chat")
     tool_call_output_contents = [

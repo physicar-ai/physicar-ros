@@ -972,7 +972,7 @@
         }
 
         // ─────────────────────────────────────────────────────────────────────
-        // Settings > S/N: the values and a QR code with the same as text (GET /kiosk/sn).
+        // Settings > Info: the values and a QR code with the same as text (GET /kiosk/sn).
         // Read when Settings or the tab is opened, and when a calibration changes
         // while the tab is open (made elsewhere, or still on its way to the driver).
         // ─────────────────────────────────────────────────────────────────────
@@ -982,6 +982,12 @@
             document.getElementById('kiosk-sn-value').textContent = sn.serial || '(unavailable)';
             document.getElementById('kiosk-sn-wifi').textContent = sn.wifi_mac || '—';
             document.getElementById('kiosk-sn-lan').textContent = sn.lan_mac || '—';
+            // Nobody has calibrated since the card was written: a word, not a row of factory values
+            const cal = sn.calibration;
+            document.getElementById('kiosk-sn-cal').innerHTML = !cal ? '<div class="sn-value">None</div>' : [
+                ['Direction', cal.reverse_direction ? 'Reversed' : 'Normal'], ['Speed Gain', cal.speed_gain.toFixed(2) + 'x'],
+                ['Steering', cal.steering_center + '°'], ['Pan', cal.pan_center + '°'], ['Tilt', cal.tilt_center + '°'],
+            ].map(([name, value]) => `<div class="sn-row"><span>${name}</span><span>${value}</span></div>`).join('');
             const box = document.getElementById('kiosk-sn-qr');
             box.textContent = '';
             if (!sn.text) return;

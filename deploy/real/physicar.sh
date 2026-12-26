@@ -375,8 +375,8 @@ done
     _cand_5g=""
     for _f in $_supported_5g; do
       _ch=$(_freq_to_ch "$_f")
-      case "$_country" in
-        JP|00) [ "$_ch" -le 48 ] && _cand_5g="$_cand_5g $_ch" ;;  # UNII-1 only
+      case "$_country $_survey" in   # one neighbour that says JP is enough: devices there show no hotspot above 48
+        JP*|00*|*"Country: JP"*) [ "$_ch" -le 48 ] && _cand_5g="$_cand_5g $_ch" ;;  # UNII-1 only
         *)     _cand_5g="$_cand_5g $_ch" ;;
       esac
     done

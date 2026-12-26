@@ -94,6 +94,8 @@ const RobotWatcher = (() => {
   let restartAt = 0;   // when Restart was pressed on this page
   let timer = null;
   let parked = false;  // hidden-tab: poll suspended until visibilitychange
+  let broke = false;   // a stream has broken since the robot last answered
+  let unseen = false;  // … while the tab was hidden (a phone that slept)
 
   function ensureOverlay() {
     if (overlay) return overlay;
@@ -158,14 +160,13 @@ const RobotWatcher = (() => {
     try {
       const res = await fetch('/health', { signal: ctrl.signal, cache: 'no-store' });
       if (!res.ok) throw new Error('status ' + res.status);
-      if (fails > 0) {
+      if (fails > 0 || broke) {   // switched off and on since: the old sign-in counts no more
         const ok = await checkAuth();
         if (!ok) { schedule(PERIOD_DOWN); return; }
-        hideOverlay();
-      } else {
-        schedule(PERIOD_UP);
       }
-      fails = 0;
+      if (fails > 0 || unseen) hideOverlay();
+      else schedule(PERIOD_UP);
+      fails = 0; broke = unseen = false;
     } catch (e) {
       fails++;
       if (fails >= FAIL_THRESHOLD) showOverlay();
@@ -186,7 +187,7 @@ const RobotWatcher = (() => {
 
   // kick(): immediate health check — streams call this on error so a dead
   // backend is detected in one round-trip instead of waiting out PERIOD_UP.
-  function kick() { schedule(0); }
+  function kick() { broke = true; unseen = unseen || document.hidden; schedule(0); }
 
   const W = { forceDown, kick, onDown: null, onUp: null };
   return W;

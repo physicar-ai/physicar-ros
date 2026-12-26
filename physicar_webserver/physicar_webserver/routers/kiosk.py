@@ -158,7 +158,7 @@ async def save_view(view: dict[str, str]):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Settings > S/N
+# Settings > Info
 # ─────────────────────────────────────────────────────────────────────────────
 # The QR code there is plain text, one fact per line: "S/N 3f9a…", "WiFi MAC 2c:…".
 # A phone shows it as it is, and a program can read the same lines: the words stay
@@ -168,7 +168,6 @@ async def save_view(view: dict[str, str]):
 # is not up, and a calibration is in its file before the driver says "saved".
 
 _NET = Path("/sys/class/net")
-_SRC = Path("/opt/physicar/src")
 _CALIBRATION_FILE = Path("/opt/physicar/userdata/calibration.json")
 
 
@@ -189,46 +188,38 @@ def _mac(iface: str) -> str:
     return ""
 
 
-def _software() -> str:
-    """The VERSION file of the robot software's checkout."""
-    for file in sorted(_SRC.glob("*-ros/VERSION")):
-        try:
-            return file.read_text().strip()
-        except OSError:
-            continue
-    return ""
+def _calibration() -> tuple[Optional[dict], str]:
+    """The saved values of the Calibration tab: for the page, and as text for the QR
+    code (in the tab's order and words, without those that are still the factory's).
 
-
-def _calibration_text() -> str:
-    """The saved values of the Calibration tab, in its order and words, without
-    those that are still the factory's.
-
-    '' without a file (nobody has calibrated since the card was written): a
-    reader must not take factory values for this robot's own.
+    None and '' without a file (nobody has calibrated since the card was written):
+    a reader must not take factory values for this robot's own.
     """
     try:
         cal = json.loads(_CALIBRATION_FILE.read_text())
-        center = {k: float(cal.get(k + "_center", 0)) for k in ("steering", "pan", "tilt")}
-        speed = float(cal.get("speed_gain", cal.get("esc_gain", 1)))
+        center = {k: round(float(cal.get(k + "_center", 0)), 1) for k in ("steering", "pan", "tilt")}
+        speed = round(float(cal.get("speed_gain", cal.get("esc_gain", 1))), 2)
         gains = [float(cal.get(k, 0)) for k in ("pan_gain", "tilt_gain")]
     except (OSError, ValueError, TypeError, AttributeError):
-        return ""
-    parts = ["Reverse on"] if cal.get("reverse_direction") is True else []
-    if round(speed, 2) != 1:
+        return None, ""
+    reverse = cal.get("reverse_direction") is True
+    parts = ["Reverse on"] if reverse else []
+    if speed != 1:
         parts.append(f"Speed {speed:.2f}")
-    parts += [f"{k.capitalize()} {round(v, 1):g}" for k, v in center.items() if round(v, 1)]
+    parts += [f"{k.capitalize()} {v:g}" for k, v in center.items() if v]
     if any(gains):   # how far the head turns, percent, pan/tilt: on no screen, only for whoever restores it
         parts.append("G" + "/".join(f"{g * 100:.0f}" if g else "-" for g in gains))
-    return ", ".join(parts) or "default"
+    values = {"reverse_direction": reverse, "speed_gain": speed, **{k + "_center": v for k, v in center.items()}}
+    return values, ", ".join(parts) or "default"
 
 
 @router.get("/kiosk/sn")
 async def get_sn():
-    """What Settings > S/N shows, and the text of its QR code."""
+    """What Settings > Info shows, and the text of its QR code."""
+    values, calibration = _calibration()
     sn = {"serial": _get_serial(), "wifi_mac": _mac("wlan0"), "lan_mac": _mac("eth0")}
-    lines = [("S/N", sn["serial"]), ("WiFi MAC", sn["wifi_mac"]), ("LAN MAC", sn["lan_mac"]),
-             ("Software", _software()), ("Calibration", _calibration_text())]
-    return {**sn, "text": "\n".join(f"{k} {v}" for k, v in lines if v) if sn["serial"] else ""}
+    lines = [("S/N", sn["serial"]), ("WiFi MAC", sn["wifi_mac"]), ("LAN MAC", sn["lan_mac"]), ("Calibration", calibration)]
+    return {**sn, "calibration": values, "text": "\n".join(f"{k} {v}" for k, v in lines if v) if sn["serial"] else ""}
 
 
 # ─────────────────────────────────────────────────────────────────────────────

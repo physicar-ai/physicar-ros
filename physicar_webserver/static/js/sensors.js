@@ -11,7 +11,8 @@ let _currentLidar = null;
 let stateES = null, lidarES = null;
 let _stateCount = 0, _lidarCount = 0;
 
-/* Reconnect backoff: 3s doubling to 30s (reset on successful connect).
+/* Reconnect backoff: 3s doubling to 30s (reset by the first message: nginx opens
+ * a stream too while the web server is away, and ends it, see @fastapi_offline).
  * Flat 3s retries hammer the tunnel proxy (billable per request) when the
  * backend is down for a while; RobotWatcher.kick() keeps detection instant. */
 const _RETRY_MIN = 3000, _RETRY_MAX = 30000;
@@ -21,8 +22,9 @@ function startStateStream() {
   if (stateES) return;
   console.log('[SSE] State: connecting...');
   stateES = new EventSource('/states?stream=true&include=cmd,odom,battery,imu,myapp');
-  stateES.onopen = () => { _stateRetry = _RETRY_MIN; console.log('[SSE] State: connected'); };
+  stateES.onopen = () => { console.log('[SSE] State: connected'); };
   stateES.onmessage = (e) => {
+    _stateRetry = _RETRY_MIN;
     _stateCount++;
     try {
       const d = JSON.parse(e.data);
@@ -86,8 +88,9 @@ function startLidarStream() {
   const step = $('lidar-step')?.value || 0.5;   // the choice is on the rear screen only, app.physicar shows every point
   console.log('[SSE] Lidar: connecting, step=' + step);
   lidarES = new EventSource('/lidar?stream=true&step=' + step);
-  lidarES.onopen = () => { _lidarRetry = _RETRY_MIN; console.log('[SSE] Lidar: connected'); };
+  lidarES.onopen = () => { console.log('[SSE] Lidar: connected'); };
   lidarES.onmessage = (e) => {
+    _lidarRetry = _RETRY_MIN;
     _lidarCount++;
     try {
       const d = JSON.parse(e.data);
@@ -171,6 +174,26 @@ let _camAbort = null;
 function _stopCameraStream() {
   if (_camRetryTimer) { clearTimeout(_camRetryTimer); _camRetryTimer = null; }
   if (_camAbort) { _camAbort.abort(); _camAbort = null; }
+  _camNext = null;
+}
+
+// One picture at a time: the next one goes in when the last one is drawn, and of those that came meanwhile only the newest.
+// Handed over without waiting, a busy computer never finishes one: Safari then shows no picture at all.
+let _camUrl = '', _camNext = null, _camSince = -1e9;
+function _camShow(frame) {
+  _camNext = frame;
+  const img = $('p-camera');
+  if (!img || performance.now() - _camSince < 1000) return;   // a second without an answer: do not wait for it any longer
+  const old = _camUrl;
+  _camUrl = URL.createObjectURL(new Blob([frame], { type: 'image/jpeg' }));
+  _camNext = null;
+  _camSince = performance.now();
+  img.onload = img.onerror = () => {
+    _camSince = -1e9;
+    if (old) URL.revokeObjectURL(old);
+    if (_camNext) _camShow(_camNext);
+  };
+  img.src = _camUrl;
 }
 
 async function _startMjpegFetch(width) {
@@ -219,12 +242,7 @@ async function _startMjpegFetch(width) {
         const frame = buf.slice(jpegStart, jpegEnd);
         buf = buf.slice(jpegEnd);
 
-        // Display frame
-        const blob = new Blob([frame], { type: 'image/jpeg' });
-        const blobUrl = URL.createObjectURL(blob);
-        const prev = img.src;
-        img.src = blobUrl;
-        if (prev && prev.startsWith('blob:')) URL.revokeObjectURL(prev);
+        _camShow(frame);
       }
     }
   } catch (e) {
@@ -321,9 +339,13 @@ RobotWatcher.onDown = () => {
   _stopCameraStream();
   const cam = $('p-camera');
   if (cam) cam.src = '';
+  // A robot out of the Wi-Fi's reach closes nothing: left open they stay silent for up to a minute after it is back
+  if (stateES) { stateES.close(); stateES = null; }
+  if (lidarES) { lidarES.close(); lidarES = null; }
 };
 RobotWatcher.onUp = () => {
-  startCameraStream();
+  _stateRetry = _lidarRetry = _RETRY_MIN;
+  startCameraStream(); startStateStream(); startLidarStream();
   const btn = $('btn-restart');
   if (btn) { btn.disabled = false; btn.innerHTML = '&#x21bb; Restart'; }
 };

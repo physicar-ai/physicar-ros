@@ -17,6 +17,9 @@ ExecStartPre=/bin/bash -c '> /opt/physicar/userdata/physicar.log'
 ExecStartPre=-/bin/bash -c 'cd /opt/physicar/src/physicar-ros && for f in updater.sh deploy/real/physicar.sh; do [ "$$(head -c 2 $$f)" = "#!" ] || { git show HEAD:$$f > $$f && chmod 755 $$f; }; done'
 ExecStart=/opt/physicar/src/physicar-ros/deploy/real/physicar.sh
 RemainAfterExit=yes
+# bt-agent (Bluetooth pairing, started by physicar.sh as root) never ends on SIGTERM:
+# every stop and every Restart waited TimeoutStopSec for it.
+ExecStop=-+/usr/bin/pkill -KILL -x bt-agent
 # However the robot programs ended (also by SIGKILL after TimeoutStopSec): throttle off, and when the
 # computer goes down no pulse may be running when the chip is reset, or the wheels can jump.
 ExecStopPost=/bin/bash /opt/physicar/src/physicar-ros/deploy/real/usr/local/bin/physicar-pulses-off.sh

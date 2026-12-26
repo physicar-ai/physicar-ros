@@ -84,7 +84,7 @@
       if (Math.abs(v) > 0.02 || Math.abs(wz) > 0.1) { lastMotion = now(); }
     }
     if (d.battery && d.battery.percentage !== undefined) { batt = d.battery.percentage; }
-    if (d.myapp && d.myapp.up === true) { location.reload(); return; }   // the student's app is up on 5000 — into it
+    if (d.myapp && d.myapp.up === true) { close(); location.reload(); return; }   // the student's app is up on 5000 — into it, once: the next message (50 ms) would cancel this load on a slow line
     lastData = now();
   }
 

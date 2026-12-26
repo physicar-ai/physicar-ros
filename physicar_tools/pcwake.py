@@ -27,9 +27,15 @@ thread:
         threading.Thread(target=run, daemon=True).start()
         return "watching"
 
-Pending wakes and tickets live in this process only — they vanish on server
-restart, consistently with the background threads that would redeem them.
+Pending wakes and tickets live in this process. POST /reload hands on what
+outlives it: wakes the chat has not fetched yet, and tickets reserved with
+outlives=True (utils_wake_reserve: the job runs in a process of its own, e.g. a
+training in the terminal). The others vanish with the background threads that
+would redeem them, and a restart of the robot software drops them all.
 """
+import json
+import os
+import tempfile
 import threading
 import time
 
@@ -44,11 +50,32 @@ _lock = threading.Condition()
 _pending = {}             # session id -> [{"message", "at"}]
 _MAX_PER_SESSION = 50
 
-_tickets = {}             # wake_id -> {"session", "message", "created"}
+_tickets = {}             # wake_id -> {"session", "message", "created", "outlives"}
 _redeemed = {}   # wake_id -> redeemed_at — lets status() distinguish 'fired' from 'expired'
 _cancelled = {}   # wake_id -> time cancelled (status answers 'cancelled' for a while)
 _TICKET_TTL = 24 * 3600
 _MAX_TICKETS = 200
+_KEPT = os.path.join(tempfile.gettempdir(), "physicar-wakes.json")
+
+
+def keep():
+    """Right before the end of this process: write down what the next one goes on with. The lock is not given
+    back, a wake redeemed after this would be lost."""
+    _lock.acquire()
+    with open(_KEPT, "w") as f:
+        json.dump([{k: v for k, v in _tickets.items() if v["outlives"]}, _pending], f)
+
+
+def restore():
+    """At the start of the server: go on with what the last one has kept."""
+    try:
+        with open(_KEPT) as f:
+            tickets, pending = json.load(f)
+        os.remove(_KEPT)
+    except (OSError, ValueError):
+        return
+    _tickets.update(tickets)
+    _pending.update(pending)
 
 
 def _enqueue(session, message, wake_id=""):
@@ -63,8 +90,9 @@ def _enqueue(session, message, wake_id=""):
     return True
 
 
-def reserve(message, session=None):
-    """Issue a one-shot wake ticket for the current (or given) chat session."""
+def reserve(message, session=None, outlives=False):
+    """Issue a one-shot wake ticket for the current (or given) chat session.
+    outlives: a process of its own redeems it, so it stays valid after a POST /reload."""
     import uuid
     sid = session if session is not None else _session.value
     if not sid:
@@ -76,7 +104,7 @@ def reserve(message, session=None):
         while len(_tickets) >= _MAX_TICKETS:
             _tickets.pop(min(_tickets, key=lambda k: _tickets[k]["created"]), None)
         wid = uuid.uuid4().hex
-        _tickets[wid] = {"session": sid, "message": str(message)[:500], "created": now}
+        _tickets[wid] = {"session": sid, "message": str(message)[:500], "created": now, "outlives": outlives}
     return wid
 
 

@@ -137,6 +137,8 @@ async def get_state_summary(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    # what sends by itself all the time; the rest only when somebody moves it
+    await sm.first_message(*(k for k in ("odom", "battery", "imu", "joints", "lidar") if not include_list or k in include_list))
     # off the event loop: the camera details can wait for a ROS service
     data = await run_in_threadpool(sm.get_all_states)
     if include_list:
@@ -165,6 +167,7 @@ async def get_speed(
 
     # Prefer measured (odom) — prevents stale command values from showing
     # "driving" after the driver watchdog stopped the car. Fall back to the command value while there is no odom.
+    await sm.first_message("odom")
     data = sm.get_once("odom")
     if data is None:
         return sm.get_cmd_state()["speed"]
@@ -212,6 +215,7 @@ async def get_odom(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
     
+    await sm.first_message("odom")
     data = sm.get_once("odom")
     if data is None:
         return JSONResponse({"error": "No odometry data", "status": "waiting"}, status_code=503)
@@ -241,6 +245,7 @@ async def get_battery(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
     
+    await sm.first_message("battery")
     data = sm.get_once("battery")
     if data is None:
         return JSONResponse({"error": "No battery data", "status": "waiting"}, status_code=503)
@@ -270,6 +275,7 @@ async def get_imu(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
     
+    await sm.first_message("imu")
     data = sm.get_once("imu")
     if data is None:
         return JSONResponse({"error": "No IMU data", "status": "waiting"}, status_code=503)
@@ -440,6 +446,7 @@ async def get_lidar(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
     
+    await sm.first_message("lidar")
     data = sm.get_once("lidar", step=step)
     if data is None:
         return JSONResponse({"error": "No scan data", "status": "waiting"}, status_code=503)
