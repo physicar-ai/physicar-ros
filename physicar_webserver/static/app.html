@@ -1265,14 +1265,21 @@ body:not(.sim-mode) #divider2{display:none}
       return card;
     }
 
+    // The button names the world that is, or is being, loaded. An answer older than one already taken, or than a choice made
+    // here, is not taken: it still names the world before.
+    let asked = 0, taken = 0, choice = 0;
+    const showName = () => {
+      const cur = worlds.find(w => w.name === current);
+      btn.textContent = (cur && (cur.display || cur.name)) || current || '…';
+    };
     async function refresh(force){
       // A background update must not wipe an in-progress inline delete confirm or an open add field (the list is
-      // still taken, so it is drawn when the card folds back); explicit refreshes (open/delete/switch) always re-render.
+      // still taken, so it is drawn when the card folds back); explicit refreshes (open/delete) always re-render.
+      const n = ++asked;
       try {
         const d = await (await fetch('/sim/api/worlds')).json();
-        worlds = d.worlds; current = d.current;
-        const cur = worlds.find(w => w.name === current);
-        btn.textContent = (cur && (cur.display || cur.name)) || current || '…';
+        if (!d.worlds) return;        // no list: somebody else's answer
+        if (n > taken) { taken = n; worlds = d.worlds; current = d.current; showName(); }
         if (force) renderRows(); else if (!held()) drawQuietly();
       } catch(e) { return; }
       // the simulator answered for the first time since this page loaded: read the two lists once (then at every opening)
@@ -1338,13 +1345,18 @@ body:not(.sim-mode) #divider2{display:none}
 
     function switchWorld(sel, label){
       if (installing) return;
-      const target = String(sel.world || '').replace(/\.world$/, '');
-      btn.textContent = label || target;
-      if (target) current = target;
+      btn.textContent = label || String(sel.world || '').replace(/\.world$/, '');
       close();
+      const mine = ++choice;
+      taken = Infinity;               // until the simulator has the order, its list names the world before
       // The embedded /sim viewer follows the server switch via SSE — no reload.
-      post('/switch', sel).catch(() => {});
-      setTimeout(() => refresh(true), 5000);
+      post('/switch', sel).catch(() => ({})).then(d => {
+        if (d.ok && taken === Infinity) current = d.world.replace(/\.world$/, '');   // (else a later choice has its answer already)
+        if (mine !== choice) return;  // another world was chosen meanwhile
+        taken = asked;
+        if (!d.ok) showName();        // refused, or no way to the simulator: the last one that it took runs on
+        refresh();
+      });
     }
 
     async function doDelete(name){
@@ -1427,17 +1439,30 @@ body:not(.sim-mode) #divider2{display:none}
     refresh();
     // World state is pushed via SSE (/sim/api/events) — 10s polling removed (requests go through
     // the gateway Worker, so polling is a direct cost at user scale). The list itself refreshes when the modal opens.
-    (() => {
+    // A tab in the background asks when it is looked at again. An answer that is no stream (502 while the simulator starts
+    // anew) ends the EventSource for good: it is opened again, at the pace of the page's other streams (sensors.js).
+    let last = '', missed = false, retry = _RETRY_MIN;
+    (function openEvents(){
       let es;
       try { es = new EventSource('/sim/api/events'); } catch (e) { return; }
-      let last = '';
       // SSE frames are named events (event: state / run / ...) — subscribe to state only
       es.addEventListener('state', (ev) => {
         let d; try { d = JSON.parse(ev.data); } catch (e) { return; }
         const key = (d.current || '') + '|' + (d.switching ? 1 : 0);
-        if (key !== last) { last = key; if (!document.hidden) refresh(); }
+        if (key === last) return;
+        last = key;
+        if (document.hidden) missed = true; else refresh();
       });
+      es.onopen = () => { retry = _RETRY_MIN; };
+      es.onerror = () => {
+        if (es.readyState !== EventSource.CLOSED) return;   // the browser tries again by itself
+        setTimeout(openEvents, retry);
+        retry = Math.min(retry * 2, _RETRY_MAX);
+      };
     })();
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && missed) { missed = false; refresh(); }
+    });
   }
 
   /* ── Mode: the simulator column opens only in sim mode ── */

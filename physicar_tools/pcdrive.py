@@ -358,6 +358,7 @@ class Way:
         self.ticket, self.told, self.eta, self.most = None, 0.0, None, 3.0      # told: when the call was answered; most: m/s, faster it would lose the line or the wall
         self.last, self.scans, self.count, self.fresh = None, collections.deque(maxlen=25), -1, False
         self.th = self.v = self.gone = self.d = 0.0
+        self.fro = 0.0                                              # metres of the to and fro that puts the end of a straight way right: they are in no number of the answer
         self.poses, self.bad, self.more = collections.deque(maxlen=12), None, 0.0      # more: seconds of the step after the leg that is driven
         self.hidden, self.gap_t, self.unseen, self.dark_t = False, None, False, -9.0   # a gap in the readings is on the way; since when; the car was stopped for that; when a sensor was silent last
         self.on_road, self.lost, self.ref, self.head = False, 1, 0.0, None     # it follows a line on the floor; the side where that went out of sight; its direction; where the head was
@@ -515,7 +516,7 @@ class Way:
     def straight(self, d, metres=None, keep=KEEP, gap=None, again=2):
         """On the planned line, so many metres or until something is in the way -> (got there, metres). The line's next start is the planned end.
         again: how often the place may be put right."""
-        x, y, th = self.line
+        (x, y, th), at = self.line, self.gone
         path = draw(self.line, d, (100.0 if metres is None else metres, 0.0))
         ok = self.follow(path, d, keep, gap=gap)
         while True:
@@ -525,6 +526,8 @@ class Way:
                 break
             again -= 1                                              # rolled too far, or not far enough: once more
             self.follow(path if on < metres else draw((x + d * (metres + 1) * math.cos(th), y + d * (metres + 1) * math.sin(th), th), -d, (1.0, 0.0)), d if on < metres else -d, keep)
+        if self.why != "error":                                     # after a jump of the odometry the place does not tell the way
+            self.fro += self.gone - at - abs(on)
         ok = ok or metres is not None and metres - on < 0.04 and not self.why      # as good as there
         far = on if metres is None or not ok else metres
         self.line = (x + d * far * math.cos(th), y + d * far * math.sin(th), th)
@@ -584,7 +587,7 @@ class Way:
             "" if ok or self.why else ", then it stopped: something is {} behind".format(self.ahead(-1)))
 
     def _until(self, _, gap):
-        gap = max(0.04, gap) - 0.02                                 # the nearest of the many readings ahead is about so much too short
+        gap, at = max(0.04, gap) - 0.02, self.gone - self.fro       # the nearest of the many readings ahead is about so much too short
         _, on = self.straight(1, None, 0.02, gap)
         off = 0.0 if self.unseen else self.near() - gap
         for _ in range(2):                                          # began too near, or rolled too far: put it right, but no car can move by less than about 8 cm
@@ -593,6 +596,8 @@ class Way:
             self.line, d = (*self.pose[:2], self.line[2]), math.copysign(1, off)
             on += d * self.straight(d, abs(off), 0.02 if d > 0 else KEEP, again=0)[1]
             off = self.near() - gap
+        if self.why != "error":
+            self.fro = self.gone - at - abs(on)
         if self.unseen and (abs(off) >= 0.06 or not off):
             return False, self.dark(abs(on), -1, " back") if off < 0 else self.dark(abs(on))
         ok = abs(off) < 0.06
@@ -1109,8 +1114,9 @@ class Way:
             lines[-1] += ". The wheels were told to go on but the car stands: it pushes against something the LiDAR does not see (low, dark or glass), or something holds it"
         if self.last:
             a = wrap(self.th - self.start[2])
-            lines.append("In all {:.2f} m driven; the car points {}.{}".format(
-                max(0.0, self.gone), "as at the start" if abs(a) < 0.05 else sided(a) + " of its heading at the start",
+            own = len(lines) == n == 1 and self.steps[0][0] in ("forward", "back", "until", "go", "line", "wall")      # its line says how far: a second number for the same way was told the user, too
+            lines.append("{}he car points {}.{}".format(
+                "T" if own else "In all {:.2f} m driven; t".format(max(0.0, self.gone - self.fro)), "as at the start" if abs(a) < 0.05 else sided(a) + " of its heading at the start",
                 " Free by LiDAR now: {}.".format(self.tools["free"](self.rays())) if self.scans and why != "blind" else ""))
         return "\n".join([head] + lines)
 
