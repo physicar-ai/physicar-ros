@@ -80,6 +80,7 @@ class _Item:
         self.channels = 0
 
 
+# real.launch.py reads this file as well: the start sound plays at the master volume.
 _MASTER_FILE = Path("/opt/physicar/userdata/audio.json")   # {"master": 0..1} — survives reboots
 
 

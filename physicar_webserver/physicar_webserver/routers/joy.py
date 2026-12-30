@@ -28,6 +28,8 @@ Every int key accepts -1 = none. With deadman_button / camera_assist_button
 = -1 the joystick takes the drive / the camera only while the matching stick
 is moved (or the e-stop / recenter button is held) and yields 0.3 s after the
 last input; -1 on estop_button / center_camera_button binds nothing.
+The e-stop button needs no deadman_button: while it is held the car stands,
+whatever drives it.
 """
 
 import json
@@ -560,7 +562,7 @@ async def set_joy_enabled(req: JoyEnabledRequest):
     `/teleop/steering`, `/teleop/camera/pan`, `/teleop/camera/tilt` and
     reports drive_engaged/camera_engaged=false in TeleopStatus.  Other publishers
     (POST /speed and the other write calls) regain full control immediately without
-    needing to be restarted."""
+    needing to be restarted.  The gamepad's e-stop is off as well then."""
     bridge = get_ros_bridge()
     if not bridge.is_ready:
         raise HTTPException(status_code=503, detail="ROS bridge not ready")

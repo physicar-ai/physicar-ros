@@ -9,6 +9,7 @@ PhysiCar Bringup Launch File
 Launches all hardware drivers for the real robot
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -340,17 +341,22 @@ def generate_launch_description():
     )
 
     # Play intro sound — mpv straight to ALSA (the audio system itself is a
-    # webserver subsystem now; the boot jingle doesn't need to wait for it).
+    # webserver subsystem now; the boot jingle doesn't need to wait for it),
+    # at the master volume, which audio_manager.py keeps in audio.json.
     intro_sound = os.path.join(sounds_dir, 'intro.mp3')
-    play_intro = TimerAction(
-        period=20.0,
-        actions=[
-            ExecuteProcess(
-                cmd=['mpv', '--no-video', '--really-quiet', intro_sound],
-                output='log',
-            )
-        ]
-    )
+
+    def play_intro_sound(context):
+        try:
+            with open('/opt/physicar/userdata/audio.json') as f:
+                master = max(0.0, min(1.0, float(json.load(f)['master'])))
+        except Exception:   # no file or a broken one: 100 %. An error raised here would end the whole launch.
+            master = 1.0
+        return [ExecuteProcess(
+            cmd=['mpv', '--no-video', '--really-quiet', f'--volume={int(100 * master)}', intro_sound],
+            output='log',
+        )]
+
+    play_intro = TimerAction(period=20.0, actions=[OpaqueFunction(function=play_intro_sound)])
 
     # A missing executable aborts the ENTIRE launch during startup (respawn
     # cannot help — the process never starts), taking the webserver and every

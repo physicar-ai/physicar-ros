@@ -433,7 +433,7 @@ private:
     teleop_msg.source = "joy";
     teleop_msg.drive_engaged = enabled_ && drive_engaged_;
     teleop_msg.camera_engaged = enabled_ && camera_engaged_;
-    teleop_msg.estop_latched = estop_latched_;
+    teleop_msg.estop_latched = teleop_msg.drive_engaged && estop_latched_;  // pad disabled or gone: nothing is held at zero
     int64_t timeout_ns = static_cast<int64_t>(teleop_status_timeout_sec_ * 1e9);
     teleop_msg.timeout.sec = static_cast<int32_t>(timeout_ns / 1000000000LL);
     teleop_msg.timeout.nanosec = static_cast<uint32_t>(timeout_ns % 1000000000LL);
@@ -499,15 +499,18 @@ private:
     // (speed/steering stick outside the deadzone, or the e-stop held) and the
     // camera only while the pan/tilt stick is operated or Recenter is held;
     // ENGAGE_HOLD_NS after the last input it yields to /speed, /steering and
-    // /camera/* exactly like a released button. The e-stop and the stale-/joy
-    // release above still apply in both cases.
+    // /camera/* exactly like a released button.
+    // The e-stop needs no engage button: while it is held the joystick has the
+    // drive and the car stands, whatever sends /speed, /steering or /cmd_vel.
+    // The stale-/joy release above still applies in both cases, also to a held
+    // e-stop.
     const int64_t now_ns = now.nanoseconds();
     const int dm = static_cast<int>(mapping_["deadman_button"].as_int());
     const int ca = static_cast<int>(mapping_["camera_assist_button"].as_int());
     drive_engaged_ = dm < 0
       ? engaged_by_input(stick_active(last_joy_, "axis_speed", "axis_steering") || estop_latched_,
                          now_ns, drive_input_ns_)
-      : btn(last_joy_, dm);
+      : btn(last_joy_, dm) || estop_latched_;
     camera_engaged_ = ca < 0
       ? engaged_by_input(stick_active(last_joy_, "axis_pan", "axis_tilt") || prev_center_,
                          now_ns, camera_input_ns_)

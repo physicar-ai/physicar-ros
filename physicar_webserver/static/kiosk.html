@@ -5,6 +5,28 @@
     <meta name="viewport" content="width=800, height=480, initial-scale=1.0, user-scalable=no">
     <meta name="color-scheme" content="dark">
     <title>PHYSICAR CONSOLE</title>
+    <script>
+      // The browser drops every request under way when a network comes or goes (the robot's hotspot comes up while this
+      // page loads), and once by itself just after its start. Without one of its files, or not complete after 15 s, the
+      // page starts over as soon as the robot gives it out.
+      (() => {
+        const wait = ms => new Promise(r => setTimeout(r, ms));
+        let over = false;
+        async function again() {
+          if (over) return;
+          over = true;
+          do await wait(250);
+          while (!await fetch('/kiosk', { signal: AbortSignal.timeout(5000) }).then(r => r.ok, () => false));
+          location.reload();
+        }
+        addEventListener('error', ({ target: t }) => {
+          if (t.tagName === 'SCRIPT' || t.tagName === 'LINK') again();
+          if (t.tagName === 'IMG' && t.id !== 'p-camera') setTimeout(() => { t.src = t.src; }, 1000);
+        }, true);
+        addEventListener('load', () => { if (!window.pageComplete) again(); });   // cut off half-way
+        setTimeout(() => { if (!window.pageComplete) again(); }, 15000);
+      })();
+    </script>
     <style>
       html,body{background:#1a1a2e;margin:0}
       #boot-splash{position:fixed;inset:0;width:800px;height:480px;background:#1a1a2e url('/static/img/splash.png') center/cover no-repeat;z-index:99999;transition:opacity .3s ease}
@@ -503,7 +525,9 @@
             if (!REAR) return;
             const view = {};
             [LS_KEY, ...CHOICES].forEach(k => { const v = localStorage.getItem(k); if (v) view[k] = v; });
-            fetch('/kiosk/view', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(view) }).catch(() => {});
+            clearTimeout(keepView.again);
+            fetch('/kiosk/view', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(view) })
+                .catch(() => { keepView.again = setTimeout(keepView, 1000); });
         }
         CHOICES.forEach(id => $(id).addEventListener('change', keepView));
         // A press beside a choice opens the nearest one.
@@ -549,6 +573,7 @@
                 const panel = btn.dataset.panel;
                 try { localStorage.setItem(LS_KEY, panel); } catch (e) {}
                 keepView();
+                history.replaceState(null, '', location.pathname);   // without ?network: a reload opens this one
                 if (panel === 'studio') studioEnter(); else studioLeave();
             });
         });
@@ -590,13 +615,35 @@
             render();
         })();
 
+        // A student's page must not lead this window away or open one over it:
+        // the rear screen has no key to come back.
+        if (REAR) $('iframe-myapp').sandbox = 'allow-scripts allow-same-origin allow-forms allow-modals allow-downloads allow-pointer-lock allow-presentation';
+
         // Restore the last-clicked menu on load (kiosk.js wired the panel
         // switching onclicks above, so a synthetic click does everything).
+        // Not with ?network (the start script, after a fault): that menu may
+        // be what broke the page.
         let saved = null;
         try { saved = localStorage.getItem(LS_KEY); } catch (e) {}
-        if (saved && saved !== 'network') {
+        if (saved && saved !== 'network' && location.search !== '?network') {
             const btn = document.querySelector('.nav-btn[data-panel="' + saved + '"]');
             if (btn) btn.click();
+        }
+
+        // The sign of life for the start script (physicar.sh, "Rear screen"): a new
+        // number in the window's title. The first takes the cover off; without new
+        // ones the browser starts over. None while the robot has not answered for a
+        // minute: the cover tells the way in, "Connection lost" does not. None when a
+        // student's page has emptied or hidden this one.
+        window.pageComplete = true;
+        let number = 0, lost = 0;
+        function sign() {
+            lost = document.querySelector('.conn-lost-overlay.show') ? lost + 1 : 0;
+            if (lost < 12 && document.querySelector('.nav-btn')?.offsetParent) document.title = 'PHYSICAR CONSOLE ' + ++number;
+        }
+        if (REAR) {
+            requestAnimationFrame(() => requestAnimationFrame(sign));
+            setInterval(() => requestAnimationFrame(sign), 5000);
         }
     })();
     </script>

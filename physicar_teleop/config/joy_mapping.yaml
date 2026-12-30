@@ -43,11 +43,12 @@ physicar_joy_teleop:
     # /speed,/steering (or /camera/pan,/camera/tilt) only while the matching
     # stick is outside the deadzone (or the e-stop / recenter button is held)
     # and releases the lock 0.3 s after the last input, so REST / MyApp
-    # commands drive the car whenever the pad is idle. estop_button /
-    # center_camera_button = -1 simply bind nothing.
+    # commands drive the car whenever the pad is idle. The e-stop needs no
+    # deadman_button: while it is held the car stands, whatever drives it.
+    # estop_button / center_camera_button = -1 simply bind nothing.
     deadman_button: 4         # LB — hold to drive (locks /speed,/steering)
     camera_assist_button: 5   # RB — hold to drive camera (locks /camera/pan,/camera/tilt)
-    estop_button: 1           # B  — held: zero speed and refuse drive
+    estop_button: 1           # B  — held: zero speed and refuse drive (locks /speed,/steering)
     center_camera_button: 7   # Start — recenter pan/tilt to 0,0
 
     # Publish rate (Hz)
@@ -58,4 +59,5 @@ physicar_joy_teleop:
     # or REST POST /teleop/joy/enabled  {"enabled": false}.  When false this node
     # publishes nothing on /teleop/speed, /teleop/steering, /teleop/camera/* and reports
     # drive_engaged/camera_engaged=false in its status, letting other nodes drive.
+    # Nothing on the pad works then, the e-stop neither.
     enabled: true

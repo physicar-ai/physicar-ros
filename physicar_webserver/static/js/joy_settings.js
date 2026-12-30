@@ -1,4 +1,4 @@
-/* Joystick Settings Panel — shared between / (settings modal) and /kiosk.
+/* Joystick Settings Panel of /kiosk (needs kiosk.js).
  *
  * Usage:
  *   const panel = createJoyPanel({
@@ -88,8 +88,7 @@ window.createJoyPanel = function createJoyPanel(opts) {
   function startStream() {
     if (evtSrc) return;
     try {
-      evtSrc = new EventSource('/teleop/joy/raw?stream=true');
-      evtSrc.onmessage = (e) => {
+      evtSrc = openStream('/teleop/joy/raw?stream=true', (e) => {   // kiosk.js
         try {
           const d = JSON.parse(e.data);
           if (d && Array.isArray(d.axes) && Array.isArray(d.buttons)) {
@@ -98,10 +97,7 @@ window.createJoyPanel = function createJoyPanel(opts) {
             handleCapture(d);
           }
         } catch {}
-      };
-      evtSrc.onerror = () => {
-        // EventSource auto-reconnects; ignore.
-      };
+      });
     } catch {}
   }
   function stopStream() {
@@ -198,16 +194,8 @@ window.createJoyPanel = function createJoyPanel(opts) {
 
   // ──────────────── MAPPING (GET/POST /joy/mapping) ────────────────
   async function loadMapping() {
-    try {
-      const r = await fetch('/teleop/joy/mapping');
-      const d = await r.json();
-      let m = null;
-      if (d && d.success && d.mapping) m = d.mapping;
-      else if (d && typeof d === 'object') m = d.mapping || d;
-      if (m) applyMapping(m);
-    } catch (e) {
-      setStatus('Failed to load mapping: ' + e.message, 'err');
-    }
+    const d = await ask('/teleop/joy/mapping');   // kiosk.js
+    applyMapping(d.mapping || d);
   }
 
   // Apply a mapping snapshot from any source (initial GET, SSE push, or
@@ -258,8 +246,7 @@ window.createJoyPanel = function createJoyPanel(opts) {
   function startStateStream() {
     if (stateSrc) return;
     try {
-      stateSrc = new EventSource('/teleop/joy/state?stream=true');
-      stateSrc.onmessage = (e) => {
+      stateSrc = openStream('/teleop/joy/state?stream=true', (e) => {
         try {
           const d = JSON.parse(e.data);
           if (!d || typeof d !== 'object') return;
@@ -267,8 +254,7 @@ window.createJoyPanel = function createJoyPanel(opts) {
           if ('enabled' in d) applyEnabled(d.enabled);
           if ('connected' in d) applyConnected(d.connected, d.device);
         } catch {}
-      };
-      stateSrc.onerror = () => { /* auto-reconnects */ };
+      });
     } catch {}
   }
   function stopStateStream() {
@@ -493,12 +479,9 @@ window.createJoyPanel = function createJoyPanel(opts) {
   // ──────────────── ENABLED TOGGLE ────────────────
   async function loadEnabled() {
     if (!enabledId) return;
-    try {
-      const r = await fetch('/teleop/joy/enabled');
-      const d = await r.json();
-      applyEnabled(!!d.enabled);
-      if ('connected' in d) applyConnected(!!d.connected, d.device);
-    } catch {}
+    const d = await ask('/teleop/joy/enabled');
+    applyEnabled(!!d.enabled);
+    if ('connected' in d) applyConnected(!!d.connected, d.device);
   }
   async function toggleEnabled() {
     if (!enabledId) return;

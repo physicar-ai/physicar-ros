@@ -1038,7 +1038,7 @@ body:not(.sim-mode) #divider2{display:none}
       if (typeof v === 'string') return v;
       if (!v || typeof v !== 'object') return '';
       const langs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || 'en'];
-      for (const x of langs) { const l = String(x || '').toLowerCase().split('-')[0]; if (l && typeof v[l] === 'string' && v[l]) return v[l]; }
+      for (const x of langs) { const t = String(x || '').toLowerCase(), l = /^zh-(hant|tw|hk|mo)(?![a-z])/.test(t) && v['zh-TW'] ? 'zh-TW' : t.split('-')[0]; if (l && typeof v[l] === 'string' && v[l]) return v[l]; }
       if (typeof v.en === 'string' && v.en) return v.en;
       for (const k in v) { if (typeof v[k] === 'string' && v[k]) return v[k]; }
       return '';

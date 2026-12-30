@@ -76,6 +76,21 @@
             return { close() { clearTimeout(timer); es.close(); } };
         }
 
+        // The answer to a GET, however long it takes: a network that comes or goes
+        // drops every request under way, and the web server may be starting. Asked
+        // each second, and once for all who want the same.
+        const _asked = {};
+        function ask(url) {
+            return _asked[url] ||= (async () => {
+                for (;; await new Promise(r => setTimeout(r, 1000))) {
+                    try {
+                        const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+                        if (res.ok) return await res.json();
+                    } catch {}
+                }
+            })().finally(() => { delete _asked[url]; });
+        }
+
         function confirmModal(message, opts) {
           opts = opts || {};
           return new Promise((resolve) => {
@@ -215,37 +230,32 @@
         // AP Info
         // ─────────────────────────────────────────────────────────────────────
         async function loadApInfo() {
-            try {
-                const res = await fetch('/network/ap');
-                const data = await res.json();
-                document.getElementById('ap-ssid').textContent = data.ssid || '-';
-                apPasswordRaw = data.password || '';
-                document.getElementById('ap-password').textContent = apPasswordVisible ? apPasswordRaw : '••••••••';
-                // ap-url is hard-coded to the fixed cert domain in the HTML
-                // (https://real.physicar.ai) — don't overwrite it with the
-                // mDNS name from the backend.
-            } catch (e) {
-                console.error('Failed to load AP info:', e);
-            }
+            applyApInfo(await ask('/network/ap'));
+        }
+
+        function applyApInfo(data) {
+            document.getElementById('ap-ssid').textContent = data.ssid || '-';
+            apPasswordRaw = data.password || '';
+            showApPassword();
+            // ap-url is hard-coded to the fixed cert domain in the HTML
+            // (https://real.physicar.ai) — don't overwrite it with the
+            // mDNS name from the backend.
+        }
+
+        function showApPassword() {
+            document.getElementById('ap-password').textContent = apPasswordVisible && apPasswordRaw || '••••••••';
         }
         
         function toggleApPassword() {
             apPasswordVisible = !apPasswordVisible;
-            document.getElementById('ap-password').textContent = apPasswordVisible ? apPasswordRaw : '••••••••';
+            showApPassword();
         }
         
         // ─────────────────────────────────────────────────────────────────────
         // Internet Status
         // ─────────────────────────────────────────────────────────────────────
         async function loadInternetStatus() {
-            try {
-                const res = await fetch('/network/internet');
-                const data = await res.json();
-                applyInternetStatus(data);
-                return true;
-            } catch (e) {
-                console.error('Failed to load internet status:', e);
-            }
+            applyInternetStatus(await ask('/network/internet'));
         }
         
         function applyInternetStatus(data) {
@@ -475,15 +485,42 @@
         };
 
         // An empty frame is white: the dark panel stays until the page in the
-        // frame has come (1 s at most, a page may go on loading for long).
+        // frame has come (1 s at most, a page may go on loading for long). If
+        // the browser's error page came instead (it cannot be read; a network
+        // came or went), the frame is loaded again, three times at most.
         let _frameTimer = null;
-        function hideUntilLoaded(frame) {
+        function hideUntilLoaded(frame, tries = 1) {
             const show = () => { frame.style.visibility = ''; };
             frame.style.visibility = 'hidden';
-            frame.onload = () => { if (frame.contentWindow.location.href !== 'about:blank') show(); };
             clearTimeout(_frameTimer);
             _frameTimer = setTimeout(show, 1000);
+            frame.onload = () => {
+                let href;
+                try { href = frame.contentWindow.location.href; } catch {}
+                if (href === 'about:blank') return;
+                clearTimeout(_frameTimer);
+                if (href || tries > 3) { frame.onload = null; return show(); }
+                _frameTimer = setTimeout(() => { hideUntilLoaded(frame, tries + 1); frame.src = frame.src; }, tries * 1000);
+            };
         }
+
+        // The desktop's page (noVNC) does not connect again by itself: found
+        // without its picture twice, it is loaded anew. While it still loads its
+        // many files (seconds on a busy robot) it is given half a minute.
+        let _noDesktop = 0;
+        setInterval(() => {
+            const frame = document.getElementById('iframe-vnc');
+            let there = frame.src === 'about:blank', loading = false;
+            try {
+                there ||= !!frame.contentDocument.querySelector('#screen canvas');
+                loading = frame.contentDocument.readyState !== 'complete';
+            } catch {}
+            _noDesktop = there ? 0 : _noDesktop + (loading ? 1 : 5);
+            if (_noDesktop < 10) return;
+            _noDesktop = 0;
+            hideUntilLoaded(frame);
+            frame.src = frame.src;
+        }, 3000);
 
         // MyApp liveness — parity with /app (app.html): the offline
         // placeholder polls itself back to life, but a RUNNING app that dies
@@ -784,15 +821,8 @@
                 }
             }
             if (!detail) {
-                // The cover goes when the page behind it shows the new state (the
-                // change of network can cost these requests, too: ask again).
-                const shown = async () => {
-                    for (let i = 0; i < 15; i++) {
-                        if ((await Promise.all([loadNetworkInfo(), loadInternetStatus()])).every(Boolean)) return;
-                        await new Promise(r => setTimeout(r, 300));
-                    }
-                };
-                await Promise.race([shown(), new Promise(r => setTimeout(r, 5000))]);
+                // The cover goes when the page behind it shows the new state.
+                await Promise.race([Promise.all([loadNetworkInfo(), loadInternetStatus()]), new Promise(r => setTimeout(r, 5000))]);
                 closeWifiPopup();
                 document.getElementById('wifi-modal').classList.remove('active');
             }
@@ -902,13 +932,7 @@
         }
         
         async function loadNetworkInfo() {
-            try {
-                const res = await fetch('/network/info');
-                applyNetworkInfo(await res.json());
-                return true;
-            } catch (e) {
-                console.error('Failed to load network info:', e);
-            }
+            applyNetworkInfo(await ask('/network/info'));
         }
 
         function applyNetworkInfo(data) {
@@ -950,14 +974,7 @@
             if (!snap || typeof snap !== 'object') return;
             if (snap.info && !snap.info.error) applyNetworkInfo(snap.info);
             if (snap.internet && !snap.internet.error) applyInternetStatus(snap.internet);
-            if (snap.ap) {
-                const data = snap.ap;
-                document.getElementById('ap-ssid').textContent = data.ssid || '-';
-                apPasswordRaw = data.password || '';
-                document.getElementById('ap-password').textContent = apPasswordVisible ? apPasswordRaw : '••••••••';
-                // ap-url stays hard-coded to https://real.physicar.ai in HTML.
-            }
-            if ('bt_status' in snap) btApplyStatus(snap.bt_status);
+            if (snap.ap && !snap.ap.error) applyApInfo(snap.ap);
             if ('bt_devices' in snap) btApplyPaired(snap.bt_devices || []);
         }
         let _networkES = null;
@@ -973,13 +990,11 @@
         startNetworkWatch();   // the page opens on this panel
         
         async function loadPassword() {
-            try {
-                const res = await fetch('/network/password');
-                const data = await res.json();
-                consolePassword = data.password;
-            } catch (e) {
-                consolePassword = 'Error';
-            }
+            consolePassword = (await ask('/network/password')).password;
+            showPassword();
+        }
+        function showPassword() {
+            document.getElementById('password-value').textContent = passwordVisible && consolePassword || '••••••••';
         }
 
         // ─────────────────────────────────────────────────────────────────────
@@ -988,8 +1003,7 @@
         // while the tab is open (made elsewhere, or still on its way to the driver).
         // ─────────────────────────────────────────────────────────────────────
         async function loadSerial() {
-            let sn;
-            try { sn = await (await fetch('/kiosk/sn')).json(); } catch { return; }
+            const sn = await ask('/kiosk/sn');
             document.getElementById('kiosk-sn-value').textContent = sn.serial || '(unavailable)';
             document.getElementById('kiosk-sn-wifi').textContent = sn.wifi_mac || '—';
             document.getElementById('kiosk-sn-lan').textContent = sn.lan_mac || '—';
@@ -1021,8 +1035,7 @@
         
         document.getElementById('btn-toggle-pw').onclick = () => {
             passwordVisible = !passwordVisible;
-            document.getElementById('password-value').textContent = 
-                passwordVisible ? consolePassword : '••••••••';
+            showPassword();
             document.getElementById('btn-toggle-pw').setAttribute(
                 'aria-label', passwordVisible ? 'Hide password' : 'Show password');
         };
@@ -1039,18 +1052,8 @@
         };
         
         async function loadCalibration() {
-            try {
-                const res = await fetch('/kiosk/calibration');
-                if (res.ok) {
-                    const data = await res.json();
-                    if (data.success) {
-                        calibrationData = data;
-                        updateCalibrationUI();
-                    }
-                }
-            } catch (e) {
-                console.error('Failed to load calibration:', e);
-            }
+            calibrationData = await ask('/kiosk/calibration');
+            updateCalibrationUI();
         }
 
         // Real-time sync via SSE: when any client changes calibration,
@@ -1157,7 +1160,7 @@
 
         // Hide boot splash overlay once UI has had a moment to render.
         // Browser keeps the splash visible across chromium's first-paint gap
-        // so the host-side feh splash transitions seamlessly into this one.
+        // so the start script's cover goes over into the same picture.
         requestAnimationFrame(() => {
             requestAnimationFrame(() => {
                 setTimeout(() => {
@@ -1237,8 +1240,7 @@
         let kioskMode = 'real';
         (async function detectMode() {
             try {
-                const r = await fetch('/info');
-                const d = await r.json();
+                const d = await ask('/info');
                 kioskMode = d.mode || 'real';
                 if (kioskMode === 'sim') {
                     document.title = 'PHYSICAR CONSOLE (SIM)';
@@ -1466,11 +1468,6 @@
             </div>`;
         }
 
-        function btApplyStatus(s) {
-            // Status element removed from UI; kept as no-op.
-            void s;
-        }
-
         // Main BT tab: show all paired devices (connected first when the tab is opened).
         function btApplyPaired(list) {
             btPairedList = keepPlaces(btPairedList, (list || []).filter(d => d.paired), 'mac',
@@ -1563,14 +1560,7 @@
         }
 
         async function btRefresh() {
-            try {
-                const [s, devs] = await Promise.all([
-                    fetch('/network/bluetooth/status').then(r => r.ok ? r.json() : null),
-                    fetch('/network/bluetooth/devices').then(r => r.ok ? r.json() : []),
-                ]);
-                btApplyStatus(s);
-                btApplyPaired(devs);
-            } catch {}
+            btApplyPaired(await ask('/network/bluetooth/devices'));
         }
 
         async function btScan() {

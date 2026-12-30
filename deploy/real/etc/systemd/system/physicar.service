@@ -1,7 +1,9 @@
 [Unit]
 Description=Physicar Service
-After=network-online.target
-Wants=network-online.target
+# Not network-online.target: a cable that gives no address would keep the rear screen dark for a minute. physicar.sh waits.
+After=NetworkManager.service
+# However often it is restarted, it never stays off
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

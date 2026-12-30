@@ -18,6 +18,96 @@ if [ -f "$ENV_FILE" ]; then
     fi
 fi
 
+# ────────────────── Rear screen ──────────────────
+# The robot's name and password stand on this screen only: whatever goes wrong, it must come back by itself. The page puts
+# a new number into its window's title every 5 s (kiosk.html). Until the first one, and when no new one comes, the cover lies
+# over everything (bootscreen.py: the logo, later the way in) and the browser starts over. No step here waits for ever.
+(
+  export DISPLAY=:0
+  xorg=none; browser=none; cover=none; number=; tries=0; page=https://localhost/kiosk
+  since=0; answer=0; covered=-9                      # uptime of the last sign of life, of X's last answer, of the last cover
+  renderer=self                                      # the page's own process
+  while true; do
+    read -r now _ < /proc/uptime; now=${now%.*}      # not SECONDS: it jumps with the clock
+    if tree=$(timeout 3 xwininfo -root -tree 2>/dev/null); then
+      answer=$now
+    elif [ ! -e /proc/$xorg ]; then
+      sudo Xorg :0 -noreset &>/dev/null &            # else it starts over (black, 0.5 s) when a lone client leaves
+      xorg=$!; number=; answer=$now
+      timeout 10 bash -c 'until xset q; do sleep 0.2; done' &>/dev/null
+      timeout 5 bash -c 'xset s off; xset s noblank; xset -dpms; xset dpms force on' &>/dev/null
+      # The still logo lies under everything, also when the cover cannot run
+      timeout -k 1 5 feh --bg-fill --no-fehbg "$PHYSICAR_ROS_DIR/physicar_webserver/static/img/splash.png" &>/dev/null
+      # XFixes-based global cursor hiding: starts hidden and stays hidden on
+      # touch input (even over select dropdowns, which grab the pointer),
+      # but real mouse movement shows the cursor — so a plugged-in USB
+      # mouse works normally.
+      unclutter-xfixes --timeout 2 --start-hidden --hide-on-touch &>/dev/null &
+      continue
+    elif [ $((now - answer)) -gt 30 ]; then
+      sudo pkill -KILL -f 'Xorg :[0]'                # it hangs
+    fi
+
+    new=$(grep -oPm1 'PHYSICAR CONSOLE \K\d+' <<< "$tree")
+    [ -n "$new" ] || [ -z "$tree" ] || number=       # another page stands in the window (nginx's, an error)
+    if [ -z "$number" ] && [ -n "$tree" ] && [ ! -e /proc/$cover ] && [ $((now - covered)) -gt 5 ]; then
+      python3 -I -B "$PHYSICAR_ROS_DIR/deploy/real/bootscreen.py" >/dev/null &
+      cover=$!; covered=$now; disown                 # no "Killed" from the shell in the log
+    fi
+
+    if [ -n "$new" ] && [ "$new" != "$number" ]; then
+      # The largest one: the browser keeps an empty one in reserve
+      [ -n "$number" ] || read -r renderer < <(ps -o pid= --sort=-rss -p "$(pgrep -d, -f 'type=renderer --crash.*user-data-dir=/tmp/chromium-kios[k]')" 2>/dev/null)
+      number=$new; since=$now; tries=1
+      if [ $cover != none ]; then kill $cover; sleep 0.3; kill -KILL $cover; cover=none; fi 2>/dev/null
+    # Without its process the browser's white "Aw, Snap!" stands in the window, under the page's last title
+    elif [ $browser != none ] && { [ ! -e /proc/$browser ] || [ ! -e /proc/$renderer ] || [ $((now - since)) -gt $((30 * tries)) ]; }; then
+      echo "[physicar] Rear screen: no sign of life from the page, its browser starts over (uptime $now s)"
+      sudo pkill -KILL -f 'user-data-dir=/tmp/chromium-kios[k]'
+      # What was open may be what broke the page: it opens on Network now
+      browser=none; renderer=self; number=; page=https://localhost/kiosk?network
+    elif [ $browser = none ] && [ -n "$tree" ] && [ $((now - since)) -ge $((2 * tries)) ] \
+        && [ "$(curl -sk -m 3 -o /dev/null -w '%{http_code}' https://localhost/kiosk)" = 200 ]; then
+      sudo rm -rf /tmp/snap-private-tmp/snap.chromium/tmp/chromium-kiosk
+      # Not backgrounded: the page goes on drawing, and giving signs, while a student's own window lies over it
+      sudo DISPLAY=:0 chromium-browser \
+        --no-sandbox \
+        --disable-gpu \
+        --disable-software-rasterizer \
+        --disable-dev-shm-usage \
+        --disable-features=VizDisplayCompositor \
+        --disable-pinch \
+        --kiosk \
+        --noerrdialogs \
+        --disable-infobars \
+        --no-first-run \
+        --start-fullscreen \
+        --start-maximized \
+        --disable-translate \
+        --disable-features=TranslateUI,Translate \
+        --disable-session-crashed-bubble \
+        --disable-component-update \
+        --check-for-update-interval=31536000 \
+        --window-position=0,0 \
+        --window-size=800,480 \
+        --force-device-scale-factor=1 \
+        --disable-popup-blocking \
+        --ignore-certificate-errors \
+        --allow-insecure-localhost \
+        --test-type \
+        --default-background-color=000000 \
+        --disable-backgrounding-occluded-windows \
+        --user-data-dir=/tmp/chromium-kiosk \
+        "$page" &>/dev/null &
+      browser=$!; since=$now; tries=$((tries < 8 ? tries + 1 : 8)); disown
+    fi
+    sleep 0.3 ${number:+0.7}
+  done
+) &
+
+# All that follows expects the network, as after network-online.target (this is its own command)
+timeout 65 nm-online -s -q -t 60
+
 # ────────────────── Hardware Optimization ──────────────────
 
 # Swap Memory (4GB) - Create if not exists
@@ -153,7 +243,7 @@ fi
 
 sudo mkdir -p "$PHYSICAR_DIR" "$PHYSICAR_WS/src"
 sudo mkdir -p /var/lib/physicar /run/physicar
-sudo chown -R physicar:physicar "$PHYSICAR_WS" /run/physicar
+sudo chown -R physicar:physicar "$PHYSICAR_DIR" /run/physicar
 
 # ────────────────── SSH host keys ──────────────────
 # An SD image made with deploy/create-real-image.sh carries none: each kit makes
@@ -734,34 +824,6 @@ while sleep 5; do
 done
 KEEPER
 
-# ────────────────── X11 Display ──────────────────
-
-# Xorg + splash in background — nothing below depends on :0 being ready
-(
-  if ! pgrep -x "Xorg" > /dev/null; then
-    sudo Xorg :0 &>/dev/null &
-    for i in {1..30}; do
-      xdpyinfo -display :0 &>/dev/null && break
-      sleep 0.5
-    done
-    sudo xhost +local: &>/dev/null || true
-  fi
-
-  export DISPLAY=:0
-  xset s off; xset s noblank; xset -dpms; xset dpms force on
-
-  # Boot splash
-  SPLASH_IMG="$PHYSICAR_ROS_DIR/physicar_webserver/static/img/splash.png"
-  if [ -f "$SPLASH_IMG" ]; then
-    feh --bg-fill --no-fehbg "$SPLASH_IMG" &>/dev/null || true
-    feh --fullscreen --hide-pointer --no-menus --image-bg black --no-fehbg \
-        "$SPLASH_IMG" &>/dev/null &
-    echo $! > /run/physicar/splash.pid
-  else
-    xsetroot -solid '#0b0b0b' &>/dev/null || true
-  fi
-) &
-
 # ────────────────── Virtual Display + VNC ──────────────────
 
 # VirtualGL: redirect OpenGL from Xvfb(:1) to GPU on Xorg(:0)
@@ -782,8 +844,6 @@ if ! pgrep -x tint2 > /dev/null 2>&1; then
   DISPLAY=:1 tint2 &>/dev/null &
 fi
 bash "$PHYSICAR_ROS_DIR/deploy/vnc/rviz-default.sh"
-
-sudo xhost +SI:localuser:physicar &>/dev/null || true
 
 if ! pgrep -x x11vnc > /dev/null 2>&1; then
   x11vnc -display :1 -forever -shared -nopw -rfbport 5901 -bg -o /dev/null
@@ -1090,7 +1150,9 @@ publish_cert_info || true
 
 # ────────────────── Ownership ──────────────────
 
-sudo chown -R physicar:physicar "$PHYSICAR_WS"
+# Beside the rest of the start: 20,000 entries to read, 4-6 s. The first step that writes there (update, build) waits for it.
+sudo chown -R physicar:physicar "$PHYSICAR_WS" &
+OWNERSHIP_PID=$!
 
 echo "[physicar] Root initialization complete."
 
@@ -1731,6 +1793,8 @@ if [ ! -e /etc/systemd/system/system.slice.d/50-physicar.conf ] \
   sudo systemctl daemon-reload 2>/dev/null || true
 fi
 
+wait "$OWNERSHIP_PID"
+
 # Boot-time update: with internet, update to the latest before first run (updater.sh --boot).
 # Offline: proceed with the existing code after a short timeout.
 if [ "$DEV" != "true" ] && [ -f "$PHYSICAR_ROS_DIR/updater.sh" ]; then
@@ -1900,77 +1964,6 @@ ROS_LOOP_PID=$!
 if [ "$DEV" != "true" ] && [ -f "$PHYSICAR_ROS_DIR/updater.sh" ]; then
   bash "$PHYSICAR_ROS_DIR/updater.sh" &
 fi
-
-# ────────────────── Kiosk Browser ──────────────────
-
-(
-  FIRST=1
-  while true; do
-    if ! pgrep -f "chromium.*--kiosk" > /dev/null 2>&1; then
-      # Wait for Xorg :0 (started in background)
-      until xdpyinfo -display :0 &>/dev/null; do
-        sleep 0.5
-      done
-
-      until [[ "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/kiosk)" == "200" ]]; do
-        sleep 0.5
-      done
-
-      sudo DISPLAY=:0 chromium-browser \
-        --no-sandbox \
-        --disable-gpu \
-        --disable-software-rasterizer \
-        --disable-dev-shm-usage \
-        --disable-features=VizDisplayCompositor \
-        --disable-pinch \
-        --kiosk \
-        --noerrdialogs \
-        --disable-infobars \
-        --no-first-run \
-        --start-fullscreen \
-        --start-maximized \
-        --disable-translate \
-        --disable-features=TranslateUI,Translate \
-        --disable-session-crashed-bubble \
-        --disable-component-update \
-        --check-for-update-interval=31536000 \
-        --window-position=0,0 \
-        --window-size=800,480 \
-        --force-device-scale-factor=1 \
-        --disable-popup-blocking \
-        --ignore-certificate-errors \
-        --allow-insecure-localhost \
-        --test-type \
-        --default-background-color=000000 \
-        --user-data-dir=/tmp/chromium-kiosk \
-        https://localhost/kiosk &>/dev/null &
-
-      # XFixes-based global cursor hiding: starts hidden and stays hidden on
-      # touch input (even over select dropdowns, which grab the pointer),
-      # but real mouse movement shows the cursor — so a plugged-in USB
-      # mouse works normally.
-      pgrep -f unclutter-xfixes >/dev/null || \
-        DISPLAY=:0 unclutter-xfixes --timeout 2 --start-hidden --hide-on-touch &>/dev/null &
-
-      if [ "$FIRST" = "1" ]; then
-        SPLASH_PID=$(cat /run/physicar/splash.pid 2>/dev/null)
-        if [ -n "$SPLASH_PID" ]; then
-          for _ in {1..120}; do
-            if DISPLAY=:0 xwininfo -root -tree 2>/dev/null | grep -qi 'chromium'; then
-              break
-            fi
-            sleep 0.25
-          done
-          sleep 4
-          kill "$SPLASH_PID" 2>/dev/null || true
-          rm -f /run/physicar/splash.pid
-        fi
-        FIRST=0
-      fi
-    fi
-    sleep 0.5
-  done
-) &
 
 # ────────────────── Service Watchdog ──────────────────
 
