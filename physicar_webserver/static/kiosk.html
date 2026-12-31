@@ -11,6 +11,7 @@
       // page starts over as soon as the robot gives it out.
       (() => {
         const wait = ms => new Promise(r => setTimeout(r, ms));
+        AbortSignal.timeout ||= ms => { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; };   // as in js/core.js, which may be the file that is missing
         let over = false;
         async function again() {
           if (over) return;
@@ -591,7 +592,7 @@
             const fill = document.getElementById('vmax-fill');
             const thumb = document.getElementById('vmax-thumb');
             const label = document.getElementById('ctrl-max-speed-val');
-            const MIN = 0.5, MAX = 3.0;
+            const MIN = 0.5, MAX = 2.0;
             let val = CTRL.maxSpeed;
             function render() {
                 const f = (val - MIN) / (MAX - MIN);

@@ -45,12 +45,15 @@ STOOD = 10      # seconds the car has to have stood
 
 # What the driver keeps in the file, with what the Calibration tab allows. The
 # last two are on no screen; most robots have none of their own.
-_RANGES = {"speed_gain": (0.5, 2.0), "steering_center": (-15, 15), "pan_center": (-15, 15), "tilt_center": (-15, 15)}
+_RANGES = {"speed_gain": (0.5, 1.3), "steering_center": (-15, 15), "pan_center": (-15, 15), "tilt_center": (-15, 15)}
 _GAINS = {"pan_gain": (0.8, 1.1), "tilt_gain": (0.8, 1.1)}
 
 
 def _checked(cal: dict) -> dict:
     """The values as they go into the file. ValueError when one of them is missing or not possible."""
+    # The tab once went up to 2.0: such a value comes back as the 1.3 the driver would cut it to
+    if type(cal.get("speed_gain")) in (int, float) and 1.3 < cal["speed_gain"] <= 2.0:
+        cal = {**cal, "speed_gain": 1.3}
     ranges = {**_RANGES, **{k: r for k, r in _GAINS.items() if k in cal}}
     for key, (low, high) in ranges.items():
         if type(cal.get(key)) not in (int, float) or not low <= cal[key] <= high:

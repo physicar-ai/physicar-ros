@@ -102,6 +102,7 @@ static Val coerce(const std::string & key, const json & value) {
   if (FLOAT_KEYS.count(key)) {
     double fv = value.get<double>();
     if (fv < 0.0) throw std::runtime_error("must be >= 0");
+    if (key == "max_speed") fv = std::min(fv, 2.0);   // the top speed of the car (MAX_SPEED of the driver), also for a mapping saved with more
     return Val(fv);
   }
   if (BOOL_KEYS.count(key)) {

@@ -198,7 +198,7 @@ def _calibration() -> tuple[Optional[dict], str]:
     try:
         cal = json.loads(_CALIBRATION_FILE.read_text())
         center = {k: round(float(cal.get(k + "_center", 0)), 1) for k in ("steering", "pan", "tilt")}
-        speed = round(float(cal.get("speed_gain", cal.get("esc_gain", 1))), 2)
+        speed = round(min(float(cal.get("speed_gain", cal.get("esc_gain", 1))), 1.3), 2)   # the driver cuts a larger one too
         gains = [float(cal.get(k, 0)) for k in ("pan_gain", "tilt_gain")]
     except (OSError, ValueError, TypeError, AttributeError):
         return None, ""
@@ -236,7 +236,7 @@ class CalibrationReverseRequest(BaseModel):
 
 
 class CalibrationSpeedGainRequest(BaseModel):
-    speed_gain: float  # 0.5 ~ 2.0
+    speed_gain: float  # 0.5 ~ 1.3
 
 
 @router.get("/kiosk/calibration")
@@ -347,10 +347,10 @@ async def set_calibration_reverse(request: CalibrationReverseRequest):
 @router.post("/kiosk/calibration/speed_gain")
 async def set_calibration_speed_gain(request: CalibrationSpeedGainRequest):
     """
-    Set per-car speed gain (0.5 ~ 2.0).
+    Set per-car speed gain (0.5 ~ 1.3).
     """
-    if not 0.5 <= request.speed_gain <= 2.0:
-        raise HTTPException(status_code=400, detail="speed_gain must be between 0.5 and 2.0")
+    if not 0.5 <= request.speed_gain <= 1.3:
+        raise HTTPException(status_code=400, detail="speed_gain must be between 0.5 and 1.3")
 
     try:
         bridge = get_ros_bridge()

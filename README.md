@@ -24,7 +24,7 @@ The ROS 2 Lyrical stack for **PhysiCar AI**, a Physical AI education platform.
 | Camera Tilt | ±30° |
 | Battery | 2S Lithium 7.4 V |
 | Steering | Ackermann |
-| Max Speed | 3.0 m/s |
+| Max Speed | 2.0 m/s |
 | Max Wheel Steering Angle | ±20° |
 
 ## Installation

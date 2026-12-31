@@ -55,6 +55,35 @@ inline double timeout_or(double value, double fallback) {
   return (std::isfinite(value) && value >= 0.0) ? value : fallback;
 }
 
+// ── Last limit on the signal ──
+// How far the signal that leaves the driver may be from the middle (90 servo degrees = 1.5 ms), after calibration,
+// gains and battery compensation: what the calibration allows and a very small rest. Beyond it lie only a wrong
+// number in the program, a wrong command, a calibration file written by hand.
+
+// Servo degrees to each side, [channel]
+//   2 steering      20 degrees at the wheels + the largest centre, 15: 35.9
+//   3 pan, 4 tilt   30 degrees with the smallest gain, 0.8, + 15: 52.5, sent as 53
+//   1 throttle      only through the board: the widest that limit_throttle_ns lets through
+inline constexpr double SERVO_REACH[] = {0.0, 31.4, 36.0, 53.0, 53.0};
+
+inline double limit_servo(int channel, double angle) {
+  const double reach = (channel >= 1 && channel <= 4) ? SERVO_REACH[channel] : 0.0;
+  return std::clamp(angle, 90.0 - reach, 90.0 + reach);
+}
+
+// Throttle: the signal of 2 m/s, ns at 7.4 V and speed gain 1. [Reverse Direction][signal below / above 1.5 ms]
+inline constexpr double THROTTLE_2MPS_NS[2][2] = {{157.4e3, 127.5e3}, {180.0e3, 164.3e3}};
+
+// That signal with this robot's own speed gain and a tenth more, for the correction of a weak car (2.3 m/s), but
+// never more than the largest gain, 1.3, needs. An emptier battery needs more signal for the same speed: the limit
+// follows it like the signal does. Without a usable reading of the 2-cell battery (none yet, board lost, absurd):
+// as at 5 V, the least the driver counts with.
+inline int limit_throttle_ns(int duty_ns, bool reversed, double speed_gain, double battery_v) {
+  const double scale = std::min(1.306, 1.1 * speed_gain) * 7.4 / ((battery_v > 5.0 && battery_v <= 9.0) ? battery_v : 5.0);
+  const double * reach = THROTTLE_2MPS_NS[reversed ? 1 : 0];
+  return std::clamp(duty_ns, 1'500'000 - static_cast<int>(reach[0] * scale), 1'500'000 + static_cast<int>(reach[1] * scale));
+}
+
 // ── Stop and active brake ──
 // A stop above brake_speed is an active brake: a small throttle against the motion,
 // held until odometry reports the car slow enough. Odometry is the only thing that

@@ -45,7 +45,7 @@ window.createJoyPanel = function createJoyPanel(opts) {
     { key: 'center_camera_button', label: 'Recenter Camera' },
   ];
   const TUNE_FLOATS = [
-    { key: 'max_speed',    label: 'Max speed (m/s)',  min: 0.5, max: 3.0,  step: 0.1 },
+    { key: 'max_speed',    label: 'Max speed (m/s)',  min: 0.5, max: 2.0,  step: 0.1 },
     { key: 'max_steering', label: 'Max steering (deg)', min: 1,  max: 20,  step: 1 },
     { key: 'max_pan',      label: 'Max pan (deg)',    min: 1,   max: 30,   step: 1 },
     { key: 'max_tilt',     label: 'Max tilt (deg)',   min: 1,   max: 30,   step: 1 },

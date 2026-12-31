@@ -1127,9 +1127,9 @@
         }
 
         async function adjustSpeedGain(delta) {
-            // 0.5 ~ 2.0 (the web server's and the driver's range); a stored value outside it
+            // 0.5 ~ 1.3 (the web server's and the driver's range); a stored value outside it
             // steps straight back into the range
-            const newValue = Math.round(Math.max(0.5, Math.min(2.0, (calibrationData.speed_gain || 1.0) + delta)) * 100) / 100;
+            const newValue = Math.round(Math.max(0.5, Math.min(1.3, (calibrationData.speed_gain || 1.0) + delta)) * 100) / 100;
             try {
                 const res = await fetch('/kiosk/calibration/speed_gain', {
                     method: 'POST',

@@ -648,7 +648,7 @@ line 1: one round on that road or line.
 wall 1: one round along the wall or fence, the nearer one; wall left 1, wall right 1: the one on that side.
 home: back to where this way began; as the first step: to where the last one, or the program you ran last, began.
 wait 2: stands for 2 s.""")],
-    speed: Annotated[float, Field(description="m/s, 0.3 to 3. Default 0.3: slow, the lowest speed that every car really drives.")] = None,
+    speed: Annotated[float, Field(description="m/s, 0.3 to 2. Default 0.3: slow, the lowest speed that every car really drives.")] = None,
     **panel
 ):
     """Drive the car: ONE call for the whole way the user asked for, with all its
@@ -688,7 +688,7 @@ wait 2: stands for 2 s.""")],
 
 
 def speed(
-    value: Annotated[float, Field(description="Speed in m/s (-3..3, +=forward). 0 stops the robot. Omit to read the current speed.")] = None,
+    value: Annotated[float, Field(description="Speed in m/s (-2..2, +=forward). 0 stops the robot. Omit to read the current speed.")] = None,
     duration: Annotated[float, Field(description="Seconds, up to 600: a drive by time. The server publishes 0 at the end. Omit to change the speed of the drive that runs.")] = None,
     wait: Annotated[bool, Field(description="With duration: true (default) = this call returns when the drive has ended; false = it returns at once and the robot keeps driving.")] = True,
     notify: Annotated[bool, Field(description="With wait=false: wake this chat when the drive ends by itself or something else takes the car over (not after your own next command, Stop or the end of a voice session).")] = False,
@@ -711,6 +711,7 @@ def speed(
     value, notify = float(value), notify in (True, 1, "true", "True", "1")
     if not math.isfinite(value):
         raise ValueError("value must be a finite number")
+    value = max(-2.0, min(2.0, value))   # the driver cuts it too; the time of a faster drive is worked out from it
     if value and duration is None:
         text = ways.faster(value) if ways else None
         if text is None and _newest["drive"]:

@@ -143,7 +143,7 @@ public:
 
   bool set_pwm_servo(int channel, int angle) {
     if (!is_connected() || channel < 1 || channel > 4) return false;
-    angle = std::clamp(angle, 0, 180);
+    angle = static_cast<int>(std::lround(drive_safety::limit_servo(channel, angle)));
     uint8_t cmd[] = {HEAD, DEVICE_ID, 0x00, FUNC_PWM_SERVO,
                      static_cast<uint8_t>(channel),
                      static_cast<uint8_t>(angle)};
@@ -397,16 +397,14 @@ public:
   bool set_servo(int channel, double angle) {
     auto it = kChannelMap.find(channel);
     if (it == kChannelMap.end()) return false;
-    angle = std::clamp(angle, 0.0, 180.0);
+    angle = drive_safety::limit_servo(channel, angle);
     int duty = static_cast<int>(MIN_DUTY_NS + (angle / 180.0) * DUTY_RANGE_NS);
     return write_file(pwm_path(it->second, "duty_cycle"), std::to_string(duty));
   }
 
-  bool set_duty_ns(int channel, int duty_ns) {
-    auto it = kChannelMap.find(channel);
-    if (it == kChannelMap.end()) return false;
-    duty_ns = std::clamp(duty_ns, MIN_DUTY_NS, MIN_DUTY_NS + DUTY_RANGE_NS);
-    return write_file(pwm_path(it->second, "duty_cycle"), std::to_string(duty_ns));
+  bool set_throttle_ns(int duty_ns, bool reversed = false, double speed_gain = 1.0, double battery_v = 0.0) {
+    duty_ns = drive_safety::limit_throttle_ns(duty_ns, reversed, speed_gain, battery_v);
+    return write_file(pwm_path(kChannelMap.at(1), "duty_cycle"), std::to_string(duty_ns));
   }
 
 private:
@@ -499,6 +497,7 @@ public:
 
   double steering_ratio = DEFAULT_STEERING_RATIO;
   double speed_gain = 1.0;
+  double battery_v = 0;   // last reading, 0 = none: for the last limit on the throttle signal
 
   ServoController() {
     for (int ch : {CH_THROTTLE, CH_STEERING, CH_PAN, CH_TILT}) {
@@ -538,7 +537,7 @@ public:
     if (!drive_safety::all_finite(speed, voltage, speed_gain)) speed = 0.0;
     if (std::abs(speed) < 0.001) {
       if (drive_board)
-        return drive_board->set_duty_ns(CH_THROTTLE, ESC_CENTER_NS);
+        return drive_board->set_throttle_ns(ESC_CENTER_NS);
       return apply_angle(CH_THROTTLE, SERVO_CENTER);
     }
 
@@ -559,7 +558,7 @@ public:
     int duty_ns = static_cast<int>(ESC_CENTER_NS + sign * offset);
 
     if (drive_board)
-      return drive_board->set_duty_ns(CH_THROTTLE, duty_ns);
+      return drive_board->set_throttle_ns(duty_ns, rev, speed_gain, battery_v);
     double angle = (duty_ns - 500000) / 2000000.0 * 180.0;
     return board->set_pwm_servo(CH_THROTTLE, static_cast<int>(std::round(angle)));
   }
@@ -578,7 +577,7 @@ public:
 
 struct CalibrationData {
   // Allowed speed gain. A stored value outside it is clamped into it on load.
-  static constexpr double MIN_SPEED_GAIN = 0.5, MAX_SPEED_GAIN = 2.0;
+  static constexpr double MIN_SPEED_GAIN = 0.5, MAX_SPEED_GAIN = 1.3;
   // The same for the camera's pan and tilt gain (true degrees per servo degree)
   static constexpr double MIN_CAMERA_GAIN = 0.8, MAX_CAMERA_GAIN = 1.1, DEFAULT_CAMERA_GAIN = 0.95;
 
@@ -702,7 +701,7 @@ static double battery_low_threshold(double v) {
 class PhysicarDriverNode : public rclcpp::Node {
 public:
   static constexpr double MAX_STEERING = 20.0;
-  static constexpr double MAX_SPEED    = 3.0;
+  static constexpr double MAX_SPEED    = 2.0;
   static constexpr double MAX_PAN      = 30.0;
   static constexpr double MAX_TILT     = 30.0;
 
@@ -1206,7 +1205,7 @@ private:
       double g = req->max_value;
       if (!(g >= CalibrationData::MIN_SPEED_GAIN && g <= CalibrationData::MAX_SPEED_GAIN)) {   // NaN is out of range too
         resp->success = false;
-        resp->message = "speed_gain out of range [0.5, 2.0]";
+        resp->message = "speed_gain out of range [0.5, 1.3]";
         resp->current_calibration_json = cal_.to_json();
         return;
       }
@@ -1386,8 +1385,10 @@ private:
   }
 
   void publish_battery() {
-    if (!board_->is_connected()) return;
-    double voltage = board_->read_battery_voltage();
+    const bool connected = board_->is_connected();
+    const double voltage = connected ? board_->read_battery_voltage() : 0.0;
+    servo_.battery_v = voltage;
+    if (!connected) return;
 
     auto msg = sensor_msgs::msg::BatteryState();
     msg.header.stamp = now();

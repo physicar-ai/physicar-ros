@@ -26,7 +26,7 @@ PUCK, MIDDLE = 0.063, 0.09                  # the LiDAR and the middle of the ca
 LENS, HIGH, FOCUS = 0.197, 0.138, 0.466     # the camera looking down: before the rear axle, above the floor (m); its focal length in picture widths
 LOOK = 0.262                                # so far down (rad): 15 degrees, but not to the last digit as the courses have it, so that one sees who has aimed the head last
 KEEP, GO_KEEP = 0.10, 0.30                  # metres left before anything in the way; where "go" and "line" stop
-SLOW = 0.3                                  # m/s, the lowest speed that every car really drives
+SLOW, FAST = 0.3, 2.0                       # m/s, the lowest speed that every car really drives, and the top speed (MAX_SPEED of the driver)
 SEEN = 0.09                                 # s, so old is a scan when it arrives
 HOLD = 6.5                                  # s, a way that is over by then is answered with its result (half a turn is)
 LONG = 600.0                                # s, no way lasts longer
@@ -355,7 +355,7 @@ class Way:
         self.i, self.said, self.why, self.error = 0, [], "", ""     # why it ended: "" = it drives; done, failed, stuck, blind, late, taken, error
         self.over, self.answer = threading.Event(), threading.Event()   # it has ended; the call that started it need not wait any longer
         self.quiet = False                                          # a Stop or this tool's own next command ended it: no message for the chat
-        self.ticket, self.told, self.eta, self.most = None, 0.0, None, 3.0      # told: when the call was answered; most: m/s, faster it would lose the line or the wall
+        self.ticket, self.told, self.eta, self.most = None, 0.0, None, FAST     # told: when the call was answered; most: m/s, faster it would lose the line or the wall
         self.last, self.scans, self.count, self.fresh = None, collections.deque(maxlen=25), -1, False
         self.th = self.v = self.gone = self.d = 0.0
         self.fro = 0.0                                              # metres of the to and fro that puts the end of a straight way right: they are in no number of the answer
@@ -418,7 +418,7 @@ class Way:
         if (self.bad == 1 or self.hidden) and not self.robot.told:  # something may be in the way: the next scans tell before the car sets off
             return
         k = max(-TIGHT, min(TIGHT, k))
-        most = min(self.most, 0.6 if abs(k) > 0.8 else 3.0,          # in a tight curve the tyres slip when it is faster
+        most = min(self.most, 0.6 if abs(k) > 0.8 else FAST,         # in a tight curve the tyres slip when it is faster
                    (math.sqrt(0.16 + 1.2 * max(0.0, left)) - 0.4) / 0.6)      # from this speed any car stands within these metres: 0.4 s of it and 0.3 of its square
         if d != self.d or not self.robot.told:
             self.d, self.mark = d, (self.t, *self.pose)
@@ -881,7 +881,7 @@ class Way:
                 if rounds and done >= rounds:
                     break
         self.stand()
-        self.line, self.most = self.pose, 3.0
+        self.line, self.most = self.pose, FAST
         return not self.why, "{} with the wall on its {}, {:.1f} m, it ends {:.2f} m from where it began".format(
             rounds_of(done), side, self.gone - gone, math.dist(self.pose[:2], begin))
 
@@ -999,7 +999,7 @@ class Way:
                 if rounds and done >= rounds:
                     break
         self.stand()
-        self.line, self.most = self.pose, 3.0
+        self.line, self.most = self.pose, FAST
         there = bool(rounds) and done >= rounds
         return there and not self.why, "{}{:.1f} m along the line on the floor{}".format(
             rounds_of(done) + ", " if rounds else "", self.gone - gone, "" if self.why or there else ", then it was out of sight")
@@ -1179,7 +1179,7 @@ def start(steps, speed, tools, hold=HOLD, since=None, robot=Robot, led=None, ago
         todo, asked = read_steps(steps), abs(float(speed or SLOW))
     except ValueError as e:
         return "Not driven: {}. The steps are: {}.".format(e, STEPS)
-    speed, slow = max(SLOW, min(asked, 3.0)), "" if asked >= SLOW else " It drives at {:g} m/s, not slower: a real car can stand still below that.".format(SLOW)
+    speed, slow = max(SLOW, min(asked, FAST)), "" if asked >= SLOW else " It drives at {:g} m/s, not slower: a real car can stand still below that.".format(SLOW)
     old = running()
     if old and not old.why and old.steps == todo and time.monotonic() - old.t1 < 5:
         return "That way is being driven already: {}.".format(old.going())         # asked for twice is one drive
@@ -1232,7 +1232,7 @@ def faster(speed):
         way.over.wait(3.0)
         return way.result() + '\nIt was ended because of the minus: a way has no reverse. To go back: robot_drive(steps="back 0.5").'
     if way:
-        way.speed = max(SLOW, min(abs(speed), 3.0))
+        way.speed = max(SLOW, min(abs(speed), FAST))
         time.sleep(0.1)
         return "The drive goes on at {:g} m/s{}: {}. It still ends at the same place.".format(
             min(way.speed, way.most), " (not faster, it would lose the way)" if way.speed > way.most else " (not slower, a real car can stand still below that)" if abs(speed) < SLOW else "", way.going())

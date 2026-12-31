@@ -48,6 +48,8 @@ function showToast(msg, isError) {
 }
 
 /* ===== API ===== */
+// Safari before 16 (older iPhones and iPads) has no AbortSignal.timeout: without it every request of the page failed
+AbortSignal.timeout ||= (ms) => { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; };
 async function api(path, opts = {}) {
   const url = path.startsWith('http') ? path : path;
   const o = { method: opts.method || 'GET', headers: { ...opts.headers } };
